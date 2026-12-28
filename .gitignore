@@ -1,0 +1,6 @@
+# مفيش build ولا مفاتيح سرية هنا
+.DS_Store
+Thumbs.db
+node_modules/
+*.log
+.env
