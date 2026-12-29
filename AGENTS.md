@@ -4,8 +4,9 @@
 
 ## المشروع ده إيه
 
-**لوحة التيم** — صفحة ويب واحدة عربية (RTL) بتعرض فريق شغل (~١٢٠ شخص) على ٣ مواقع
-(أبو رديس / القاهرة / رأس غارب)، وكل شخص ليه حالة (يارد / بريمة / إجازة / شركة / كاجوال).
+**لوحة التيم** — صفحة ويب واحدة عربية (RTL) بتعرض فريق شغل (٦٤ شخص) في **نصين**: A\R (أبو رديس) و Z\M&GH (القاهرة)، وفي كل نص الموظفين فوق والكاجوال تحت. فيه وضع فاتح/غامق، على ٣ مواقع
+(أبو رديس / القاهرة · زهراء المعادي / رأس غارب)، وكل شخص ليه حالة (يارد / بريمة / إجازة).
+كل شخص كمان ليه **رقم وظيفي** و**نوع** (موظف / كاجوال) و**فريق** (A-R / ZM&GH).
 ١٠ مشرفين بيدخلوا ويعدّلوا من الموبايل، والباقي مجرد صفوف. فيه عدّ أيام شهري تلقائي،
 ألوان تحذير (أحمر/أصفر)، وتكامل مع جروب تليجرام (البوت بيقرا «فلان طالع بريمة» ويحدّث الموقع،
 وأي تعديل من الموقع بيتبعت رسالة للجروب).
@@ -28,6 +29,10 @@ with monthly day counting, warning colours, Supabase auth/DB/realtime, and a Tel
 4. **مفيش أسرار في العميل.** `service_role` ممنوع يتحط في `config.js` أو أي ملف بيتنشر.
    الـ `anon key` عادي ينشر (الحماية في RLS).
 5. **ممنوع تخترع أسماء أشخاص حقيقية** في أي ملف تسليم. أسماء العينة `مثال ١ ... مثال ١٢٠` بس.
+6. **كود الدعوة مش في العميل.** التحقق منه في دالة `signup` (service role) على السيرفر.
+   ممنوع تحط كود أو قائمة أكواد في `app.js` أو `config.js` أو أي ملف بيتنشر.
+7. **الصلاحيات في قاعدة البيانات مش في الواجهة.** أي تعديل لازم يكون محمي بـ RLS
+   (`can_edit()` / `my_role()`)، والواجهة بتخفي الأزرار بس — مش هي الحماية.
 
 ---
 
@@ -62,13 +67,21 @@ demo@team.local / demo1234
 | `index.html` | الهيكل بس. مفيش منطق. |
 | `styles.css` | كل الستايل (متغيرات CSS في `:root`). |
 | `app.js` | التطبيق كله: التوجيه، الشاشات، الحسابات، طبقة البيانات، وضع التجربة. |
+| `xlsx.js` | كاتب ملفات Excel (`.xlsx`) صغير: ZIP بدون ضغط + XML، بدون أي مكتبة. |
 | `config.js` | **الملف الوحيد اللي المستخدم بيعدّله**: رابط Supabase والمفتاح العام. |
 | `vendor/supabase.js` | Supabase JS v2 (UMD) محفوظ محليًا. |
 | `assets/icon.svg` | أيقونة الموقع. |
-| `supabase/schema.sql` | الجداول + الـ triggers + RLS + Realtime + الإعدادات الافتراضية. |
-| `supabase/functions/telegram-webhook/index.ts` | Edge Function: webhook تليجرام + إشعار «الموقع عدّل». |
+| `supabase/schema.sql` | الجداول + الـ triggers + RLS + Realtime + الإعدادات الافتراضية (تركيب جديد). |
+| `supabase/seed-roster.sql` | الـ 64 شخص بس (آمن يتشغّل أكتر من مرة). |
+| `supabase/migration-2.sql` | ترقية مشروع قديم للنسخة الحالية (أعمدة + قيود + الـ 64). |
+| `supabase/migration-3.sql` | شيل حالة «شركة» + بالِت ألوان أوضح. |
+| `supabase/migration-4.sql` | الأدوار (`profiles`) + أكواد الدعوة (`invite_codes`) + RLS على حسب الدور. |
+| `supabase/digest-cron.sql` | جدولة الملخص اليومي (pg_cron + pg_net). |
+| `supabase/functions/signup/index.ts` | Edge Function: التسجيل بكود دعوة (التحقق من الكود على السيرفر). |
+| `supabase/functions/telegram-webhook/index.ts` | Edge Function: webhook تليجرام + إشعار «الموقع عدّل» + الملخص اليومي. |
 | `supabase/functions/telegram-webhook/parse.ts` | تحليل رسايل تليجرام (منطق خالص، سهل الاختبار). |
-| `people-template.csv` | ١٢٠ صف مكان شاغر للاستيراد في جدول `people`. |
+| `supabase/functions/telegram-webhook/digest.ts` | حساب الملخص اليومي (منطق خالص، من غير شبكة). |
+| `people-template.csv` | شكل الأعمدة لإضافة أشخاص جداد (الأسماء جواه أمثلة). |
 | `SETUP-AR.md` | دليل الإعداد للمستخدم (عربي). |
 | `AGENTS.md` | الملف ده. |
 
@@ -88,12 +101,25 @@ demo@team.local / demo1234
 
 ### نموذج البيانات
 
-- `people` — الحالة الحالية لكل شخص (`name`, `location`, `status`, `sort_order`, `active`).
+- `people` — الحالة الحالية لكل شخص:
+  `name` · `emp_no` (الرقم الوظيفي، نص: 193 / C-102، فريد) · `kind` (موظف / كاجوال) ·
+  `team` (A-R / ZM&GH) · `location` · `status` · `sort_order` · `active`.
+  **كاجوال نوع مش حالة، و«شركة» اتشالت خالص** — أي كود بيتعامل مع الحالات لازم يستخدم التلاتة بس:
+  يارد / بريمة / إجازة.
 - `movements` — **تاريخ** كل تغيير (`from_*`, `to_*`, `changed_at`, `changed_by_email`, `source`).
+  التسجيل بيحصل من **تريجرين منفصلين** ومتدمجهمش تاني:
+  `people_log_insert` **AFTER INSERT** (لأن في BEFORE INSERT الصف لسه مش موجود والـ FK بيرفض)،
+  و`people_log_change` **BEFORE UPDATE** (لأنه بيعدّل `new.updated_at`).
   الحالة الحالية = آخر حركة. الحركة بتتسجل تلقائيًا من trigger على `people`
   (`log_person_change`) — **متعملش insert في `movements` من العميل**، والـ RLS بيمنع ده أصلًا.
 - `settings` — صف واحد (`id = 1`) فيه `data jsonb`: `colors`, `work[]`, `leave[]`,
   `workTarget`, `leaveTarget`, `warnThreshold`.
+- `profiles` — دور كل حساب: `admin` (كل حاجة) / `member` (يعدّل) / `viewer` (يقرأ) /
+  `pending` (مش مفعّل، مفيش قراءة). تريجر `on_auth_user_created` بيعمل صف `pending`
+  لأي حساب جديد، ودالة `signup` بتحوّله لدور الكود.
+- `invite_codes` — `code` (فريد، شكله `TM-XXXX-XXXX`) · `role` · `max_uses` · `uses` ·
+  `active` · `expires_at`. مفيش وصول ليه من `anon` ولا `authenticated` (service role بس).
+  التوليد بـ `select * from public.new_invite_code('member', 10, 'ملاحظة', 30);`
 
 ### حساب الأيام (في `computeStats()`)
 
@@ -144,6 +170,7 @@ remaining_total > 0 و daysLeft - total <= warnThreshold → أصفر (لسه م
 | `SUPABASE_URL` | آه | `https://<ref>.supabase.co` |
 | `SUPABASE_ANON_KEY` | آه | المفتاح العام (anon) |
 | `NOTIFY_FUNCTION` | لا | اسم الدالة اللي بتبعت لتليجرام (افتراضي `telegram-webhook`) |
+| `SIGNUP_FUNCTION` | لا | اسم دالة التسجيل بكود الدعوة (افتراضي `signup`) |
 
 ### في Supabase (أسرار Edge Function)
 
@@ -152,17 +179,21 @@ remaining_total > 0 و daysLeft - total <= warnThreshold → أصفر (لسه م
 | `TELEGRAM_BOT_TOKEN` | آه | توكن البوت من @BotFather |
 | `TELEGRAM_GROUP_ID` | آه | id الجروب (`-100...`)، ممكن أكتر من واحد مفصولين بفاصلة |
 | `TELEGRAM_WEBHOOK_SECRET` | آه | نفس القيمة اللي في `setWebhook?secret_token=` |
+| `TELEGRAM_OWNER_CHAT_ID` | لا | شاتك الخاص مع البوت (للملخص اليومي) — البوت بيقوله على `/id` |
+| `DIGEST_SECRET` | لا | سر بيتبعت في هيدر `x-digest-secret` لما الـ cron ينادي الملخص |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | تلقائي | Supabase بيوفرهم للدالة |
 
 ---
 
 ## ترتيب الإعداد (نفس ترتيب `SETUP-AR.md`)
 
-1. مشروع Supabase → 2. تشغيل `supabase/schema.sql` → 3. تعبئة `config.js` →
-4. إنشاء المستخدمين + قفل التسجيل → 5. استيراد `people-template.csv` →
-6. `supabase link` → 7. `supabase functions deploy telegram-webhook --no-verify-jwt` →
+1. مشروع Supabase → 2. تشغيل `supabase/schema.sql` (+ `seed-roster.sql`، وبعدها
+`migration-3.sql` و`migration-4.sql`) → 3. تعبئة `config.js` →
+4. قفل التسجيل الذاتي + قفل تأكيد الإيميل، وتوليد كود دعوة →
+5. `supabase link` → 6. `supabase functions deploy signup --no-verify-jwt` →
+7. `supabase functions deploy telegram-webhook --no-verify-jwt` →
 8. `supabase secrets set ...` → 9. بوت تليجرام + `/setprivacy` Disable → 10. `setWebhook` →
-11. GitHub Pages (ريبو اسمه `team`، و`index.html` في الجذر).
+11. `digest-cron.sql` للملخص اليومي → 12. GitHub Pages (ريبو اسمه `team`، و`index.html` في الجذر).
 
 ---
 
@@ -171,11 +202,13 @@ remaining_total > 0 و daysLeft - total <= warnThreshold → أصفر (لسه م
 **تغيير الألوان الافتراضية** — `DEFAULT_SETTINGS.colors` في `app.js` + `supabase/schema.sql`
 (جزء `insert into public.settings`). الألوان الحالية للمستخدم بتتغير من شاشة الإعدادات.
 
-**تغيير الحالات أو المواقع** — ٤ أماكن لازم تتغير مع بعض:
+**تغيير الحالات أو المواقع** — ٤ أماكن لازم تتغير مع بعض (وفاكر: كاجوال نوع مش حالة):
 `STATUSES`/`LOCATIONS` في `app.js`، الـ `check` constraints و`insert ... settings` في `schema.sql`،
 و`KEYWORDS` في `parse.ts`. لو نسيت واحدة، البيانات هتترفض من قاعدة البيانات أو البوت مش هيفهمها.
 
 **تعديل صياغات البوت** — كلها في `parse.ts` (`KEYWORDS` للكلمات، `VERBS` للأفعال).
+البوت بيفهم الاسم أو **الرقم الوظيفي** (`193`, `C-102`)، و«كاجوال» بيرد عليها بتوضيح
+إنها نوع مش حالة ومش بيغيّر حاجة (`mentionsCasual` + `matchByNumber`).
 اختبرها بـ:
 
 ```powershell
@@ -183,6 +216,20 @@ npx tsx -e "import {parseMessage,rankPeople} from './supabase/functions/telegram
 ```
 
 **إضافة شاشة جديدة** — دالة `viewX()` + حالة في `parseHash()` + سطر في `TITLES` + زرار في `navBar()`.
+
+**تغيير الحالة بضغطة** — `personRow()` فيها زر `.status-btn` بـ `data-action="sheet-open"`،
+والقائمة بتبنيها `statusSheet()` من `state.sheet`، والحفظ في `doQuickStatus()`
+(تحديث فوري في الشاشة، وبعدين `api.updatePerson`، ولو فشل بترجع الحالة القديمة).
+لو الحساب `viewer` الزر مش بيظهر أصلًا (`canEdit()`).
+
+**تصدير Excel** — `doExport()` بتبني الصفوف من `computeStats()` و`MiniXLSX.download()` في `xlsx.js`.
+الترتيب: المكان → موظف قبل كاجوال → الاسم. الأعمدة في `head` جوه `doExport()`.
+
+**كود دعوة جديد** — من SQL Editor: `select * from public.new_invite_code('member');`
+متضيفش أكواد في الكود. الأدوار بتتحقق في `migration-4.sql` (`profiles_role_chk`).
+
+**الملخص اليومي** — المنطق في `digest.ts` (خالص، بيتجرب بـ `npx tsx`)، والقراءة/الإرسال في
+`index.ts`، والجدولة في `digest-cron.sql`. لو غيّرت صيغة الرسالة، عدّل `buildDigestLines()`.
 
 **الاستعلام من قاعدة البيانات** — اقرأ بس (`select`). ممنوع `insert/update` في `movements`
 من العميل (الـ RLS بيمنعه، والـ trigger هو المسؤول).
@@ -197,6 +244,9 @@ npx tsx -e "import {parseMessage,rankPeople} from './supabase/functions/telegram
 4. نقل شخص: اختار حالة جديدة → تأكيد → ظهر toast، واللوحة اتحدثت، والحركة اتسجلت.
 5. الإعدادات: غيّر لون + احفظ → اللوحة أخدت اللون الجديد.
 6. صغّر الشاشة لـ ٣٦٠ بكسل: مفيش نص مقصوص أو متراكب.
+7. دوس على الحالة في كارت شخص → القائمة تفتح → اختار حالة → بتتحفظ فورًا وبتظهر في اللوحة.
+8. زرار **Excel** بينزّل ملف `.xlsx` بيفتح في Excel، مرتب بالمكان.
+9. تبويب **حساب جديد** في شاشة الدخول بيوري خانة كود الدعوة.
 
 **اختبار البوت** (من غير تليجرام): استخدم `parse.ts` زي المثال فوق، وتأكد إن:
 اسم مبهم بيرجّع أكتر من مرشح، واسم مش موجود بيرجّع `[]`.
@@ -210,3 +260,18 @@ npx tsx -e "import {parseMessage,rankPeople} from './supabase/functions/telegram
 - مفيش offline / PWA.
 - مفيش سجل حركات لأكتر من الشهر الحالي في الواجهة (البيانات كلها موجودة في `movements`،
   بس الشاشة بتقرا الشهر الحالي).
+
+## الواجهة: النصين + الوضع الليلي
+
+- `TEAMS` في `app.js` هي تعريف النصين (`A\R` → أبو رديس، `Z\M&GH` → القاهرة).
+  الصفوف بتتقسم بـ `teamOf(person)` (بتستخدم `team`، ولو فاضي بترجع للوكيشن).
+- داخل كل نص: مجموعة «موظفين» الأول وبعدها «كاجوال» (بترتيب `state.sort` جوّاهم).
+- الوضع: `data-theme` على `<html>` — `light` أو `dark` بس. زرار **أيقونة** في الشريط العلوي
+  (قمر في الفاتح، شمس في الغامق) بيبدّل بينهم، والاختيار محفوظ في `localStorage` (`tb.theme`).
+  أول زيارة بتاخد وضع النظام، وبعد كده اختيار المستخدم هو اللي يمشي.
+- ألوان الحالات في `DEFAULT_SETTINGS.colors` وهي بالِت آمن لعمى الألوان (Okabe-Ito):
+  يارد `#0072B2` · بريمة `#009E73` · إجازة `#CC79A7`، وكل حالة ليها **شكل** كمان
+  (`STATUS_GLYPH`: ● ▲ ■) عشان اللون ما يبقاش الوسيلة الوحيدة.
+- التحذير: أحمر = علامة `×` على خلفية غامقة، أصفر = `!` + رقم على خلفية فاتحة
+  (اختلاف سطوع + شكل، مش لون بس). **مفيش نص «مش مكمل» في الواجهة** — علامة بس.
+- لو غيّرت ألوان الحالات، غيّرها من شاشة الإعدادات مش من الكود.

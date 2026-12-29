@@ -10,19 +10,39 @@
 
   /* ================= الثوابت ================= */
 
-  var LOCATIONS = ['أبو رديس', 'القاهرة', 'رأس غارب'];
-  var STATUSES = ['يارد', 'بريمة', 'إجازة', 'شركة', 'كاجوال'];
+  var LOCATIONS = ['أبو رديس', 'القاهرة · زهراء المعادي', 'رأس غارب'];
+  var STATUSES = ['يارد', 'بريمة', 'إجازة'];
+  var KINDS = ['موظف', 'كاجوال'];
+
+  // شكل الحالة كمان مش لون بس (مهم لعمى الألوان)
+  var STATUS_GLYPH = { 'يارد': '●', 'بريمة': '▲', 'إجازة': '■' };
+
+  // ألوان اللوكيشن — مختلفة في الدرجة والسطوع
+  var LOC_COLOR = {
+    'أبو رديس': '#0B3D66',
+    'القاهرة · زهراء المعادي': '#7A3E9D',
+    'رأس غارب': '#8A4B08'
+  };
+  var LOC_SHORT = {
+    'أبو رديس': 'أبو رديس',
+    'القاهرة · زهراء المعادي': 'القاهرة',
+    'رأس غارب': 'رأس غارب'
+  };
+
+  // النصين
+  var TEAMS = [
+    { key: 'A-R', tag: 'A\\R', name: 'أبو رديس', cls: 'half-ar' },
+    { key: 'ZM&GH', tag: 'Z\\M&GH', name: 'القاهرة', cls: 'half-zm' }
+  ];
 
   var AR_MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو',
     'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
 
   var DEFAULT_SETTINGS = {
     colors: {
-      'يارد': '#1d4ed8',
-      'بريمة': '#0f766e',
-      'إجازة': '#7c3aed',
-      'شركة': '#475569',
-      'كاجوال': '#be123c'
+      'يارد': '#0072B2',
+      'بريمة': '#009E73',
+      'إجازة': '#CC79A7'
     },
     work: ['يارد', 'بريمة'],
     leave: ['إجازة'],
@@ -36,6 +56,7 @@
   var DEMO_KEY = 'tb.demo.v1';
 
   var CFG = window.TEAM_BOARD_CONFIG || {};
+  var SIGNUP_FN = String(CFG.SIGNUP_FUNCTION || 'signup').trim();
   var SB_URL = String(CFG.SUPABASE_URL || '').trim();
   var SB_KEY = String(CFG.SUPABASE_ANON_KEY || '').trim();
   var HAS_SB = !!(window.supabase && window.supabase.createClient);
@@ -96,6 +117,11 @@
 
   function clone(o) { return JSON.parse(JSON.stringify(o)); }
 
+  // مفتاح للمقارنة: بيشيل الشرطات والمسافات (C-102 → c102)
+  function numKey(v) {
+    return norm(String(v == null ? '' : v)).replace(/ /g, '');
+  }
+
   function hexToRgba(hex, a) {
     var h = String(hex || '').replace('#', '');
     if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
@@ -113,6 +139,51 @@
     return c || '#64748b';
   }
 
+  /* ================= الوضع الليلي ================= */
+
+  var THEME_KEY = 'tb.theme';
+
+  function themePref() {
+    try { return localStorage.getItem(THEME_KEY) || ''; } catch (e) { return ''; }
+  }
+
+  function systemTheme() {
+    try {
+      return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    } catch (e) { return 'light'; }
+  }
+
+  function currentTheme() {
+    var t = themePref();
+    return (t === 'dark' || t === 'light') ? t : systemTheme();
+  }
+
+  function applyTheme(t) {
+    document.documentElement.setAttribute('data-theme', t === 'dark' ? 'dark' : 'light');
+  }
+
+  function toggleTheme() {
+    var next = currentTheme() === 'dark' ? 'light' : 'dark';
+    try { localStorage.setItem(THEME_KEY, next); } catch (e) { /* ignore */ }
+    applyTheme(next);
+    render();
+  }
+
+  // أيقونة SVG (مفيش خطوط أو مكتبات خارجية)
+  function themeIcon(t) {
+    if (t === 'dark') {
+      // شمس = اضغط تحوّل لفاتح
+      return '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+        '<circle cx="12" cy="12" r="4.1" fill="currentColor"/>' +
+        '<g stroke="currentColor" stroke-width="2" stroke-linecap="round">' +
+        '<path d="M12 2.4v2.4M12 19.2v2.4M2.4 12h2.4M19.2 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/>' +
+        '</g></svg>';
+    }
+    // قمر = اضغط تحوّل لغامق
+    return '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">' +
+      '<path d="M20.2 14.6A8.6 8.6 0 0 1 9.4 3.8a8.6 8.6 0 1 0 10.8 10.8z" fill="currentColor"/></svg>';
+  }
+
   /* ================= الحالة ================= */
 
   var state = {
@@ -126,6 +197,9 @@
     sort: 'level', // level = التحذيرات الأول | name = بالاسم
     route: { name: 'board', id: null },
     move: { personId: null, location: '', status: '' },
+    authTab: 'login',   // login | signup
+    role: '',           // admin | member | viewer | pending | '' (مش معروف)
+    sheet: null,        // { personId } — قائمة تغيير الحالة السريعة
     busy: false
   };
 
@@ -208,9 +282,9 @@
       var other = Math.max(0, today - work - leave);
 
       var workStatus = rnd() < 0.3 ? 'بريمة' : 'يارد';
-      var offStatus = pick(['شركة', 'كاجوال']);
+      var offStatus = 'إجازة';
 
-      // تقسيم الشهر لأجزاء: (شركة/كاجوال) ← شغل ← إجازة
+      // تقسيم الشهر لأجزاء: شغل ← إجازة
       var segs = [];
       if (other > 0) segs.push({ status: offStatus, days: other });
       if (work > 0) {
@@ -277,7 +351,11 @@
       movements.sort(function (a, b) { return new Date(a.changed_at) - new Date(b.changed_at); });
 
       people.push({
-        id: id, name: name, location: curLoc, status: statusNow,
+        id: id, name: name,
+        emp_no: (i % 3 === 0 ? 'C-' : '') + (900 + i),
+        kind: i % 3 === 0 ? 'كاجوال' : 'موظف',
+        team: curLoc === 'أبو رديس' ? 'A-R' : 'ZM&GH',
+        location: curLoc, status: statusNow,
         sort_order: 100, active: true
       });
     }
@@ -346,6 +424,17 @@
       });
     },
 
+    // دور الحساب — بيحدد مين يعدّل ومين يشوف بس
+    getRole: function () {
+      if (DEMO) return Promise.resolve('admin');
+      if (!state.session || !sb) return Promise.resolve('');
+      return sb.from('profiles').select('role').eq('id', state.session.id).maybeSingle()
+        .then(function (r) {
+          if (r.error) return '';            // الجدول مش موجود (قبل migration-4)
+          return r.data && r.data.role ? r.data.role : 'pending';
+        }, function () { return ''; });
+    },
+
     signIn: function (email, password) {
       if (DEMO) {
         if (String(email).trim().toLowerCase() === DEMO_EMAIL && password === DEMO_PASS) {
@@ -358,6 +447,32 @@
       return sb.auth.signInWithPassword({ email: email, password: password }).then(function (res) {
         if (res.error) throw new Error(arAuthError(res.error.message));
         return { email: res.data.user.email, id: res.data.user.id };
+      });
+    },
+
+    // تسجيل حساب جديد بكود دعوة — التحقق من الكود على السيرفر (Supabase Edge Function)
+    signUp: function (email, password, code) {
+      if (DEMO) {
+        return Promise.reject(new Error('التسجيل مش متاح في الوضع التجريبي — اربط Supabase الأول.'));
+      }
+      var url = SB_URL.replace(/\/+$/, '') + '/functions/v1/' + SIGNUP_FN;
+      return fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          apikey: SB_KEY,
+          Authorization: 'Bearer ' + SB_KEY
+        },
+        body: JSON.stringify({ email: email, password: password, code: code })
+      }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok || !d || d.ok === false) {
+            throw new Error((d && (d.message || d.error)) || 'مش قادر أعمل الحساب (' + r.status + ')');
+          }
+          return d;
+        });
+      }, function () {
+        throw new Error('مش قادر أوصل للسيرفر. اتأكد من النت ومن رابط Supabase في config.js.');
       });
     },
 
@@ -487,6 +602,7 @@
   }
 
   var LEVEL_RANK = { red: 0, yellow: 1, ok: 2 };
+  var ROLE_LABEL = { admin: 'أدمن', member: 'محرّر', viewer: 'مشاهدة', pending: 'لسه مش مفعّل' };
 
   function computeStats() {
     var now = new Date();
@@ -545,13 +661,20 @@
 
   function pill(st) {
     var c = statusColor(st);
-    return '<span class="pill" style="background:' + hexToRgba(c, .12) + ';color:' + c +
-      ';border-color:' + hexToRgba(c, .3) + '">' + esc(st) + '</span>';
+    var g = STATUS_GLYPH[st] || '●';
+    return '<span class="pill" style="background:' + hexToRgba(c, .14) + ';color:' + c +
+      ';border-color:' + hexToRgba(c, .45) + '">' +
+      '<span class="glyph" aria-hidden="true">' + g + '</span>' + esc(st) + '</span>';
   }
 
+  // اللون لوحده مش كفاية (عمى الألوان): الشارة علامة + سطوع مختلف، من غير كلام
   function warnBadge(level, needed) {
-    if (level === 'red') return '<span class="warn-badge red">مش مكمل</span>';
-    if (level === 'yellow') return '<span class="warn-badge yellow">ناقص ' + needed + '</span>';
+    if (level === 'red') {
+      return '<span class="warn-badge red" title="مش هيلحق يكمل الشهر" aria-label="تحذير: مش هيلحق">×</span>';
+    }
+    if (level === 'yellow') {
+      return '<span class="warn-badge yellow" title="ناقص ' + needed + ' يوم" aria-label="تحذير: ناقص ' + needed + ' يوم">!' + needed + '</span>';
+    }
     return '';
   }
 
@@ -568,7 +691,55 @@
 
   /* ================= الشاشات ================= */
 
+  // '' يعني الجدول لسه مش موجود → نسيبه يعدّل (توافق مع النسخة القديمة)
+  function canEdit() {
+    return state.role !== 'viewer' && state.role !== 'pending';
+  }
+
+  async function loadRole() {
+    try { state.role = await api.getRole(); } catch (e) { state.role = ''; }
+  }
+
   function viewLogin() {
+    var tab = state.authTab === 'signup' ? 'signup' : 'login';
+
+    var tabs = '<div class="seg seg-auth" role="tablist" aria-label="دخول أو حساب جديد">' +
+      '<button type="button" role="tab" data-action="auth-tab" data-value="login" aria-selected="' + (tab === 'login') + '">دخول</button>' +
+      '<button type="button" role="tab" data-action="auth-tab" data-value="signup" aria-selected="' + (tab === 'signup') + '">حساب جديد</button>' +
+      '</div>';
+
+    var loginForm = '<form id="loginForm" novalidate>' +
+      '<div class="field">' +
+        '<label for="email">الإيميل</label>' +
+        '<input id="email" name="email" type="email" inputmode="email" autocomplete="username" dir="ltr" placeholder="name@company.com" value="' + (DEMO ? DEMO_EMAIL : '') + '">' +
+      '</div>' +
+      '<div class="field">' +
+        '<label for="password">الباسورد</label>' +
+        '<input id="password" name="password" type="password" autocomplete="current-password" dir="ltr" placeholder="••••••••" value="' + (DEMO ? DEMO_PASS : '') + '">' +
+      '</div>' +
+      '<button class="btn btn-primary btn-block" type="submit" id="loginBtn">دخول</button>' +
+      '<p class="login-error" id="loginError"></p>' +
+    '</form>';
+
+    var signupForm = '<form id="signupForm" novalidate>' +
+      '<div class="field">' +
+        '<label for="suEmail">الإيميل</label>' +
+        '<input id="suEmail" name="email" type="email" inputmode="email" autocomplete="username" dir="ltr" placeholder="name@company.com">' +
+      '</div>' +
+      '<div class="field">' +
+        '<label for="suPassword">الباسورد</label>' +
+        '<input id="suPassword" name="new-password" type="password" autocomplete="new-password" dir="ltr" placeholder="٨ حروف على الأقل">' +
+      '</div>' +
+      '<div class="field">' +
+        '<label for="suCode">كود الدعوة</label>' +
+        '<input id="suCode" name="code" type="text" dir="ltr" inputmode="text" autocomplete="one-time-code" ' +
+          'autocapitalize="characters" spellcheck="false" placeholder="TM-XXXX-XXXX">' +
+      '</div>' +
+      '<button class="btn btn-primary btn-block" type="submit" id="signupBtn">إنشاء الحساب</button>' +
+      '<p class="login-error" id="signupError"></p>' +
+      '<p class="login-hint">كود الدعوة بتجيبه من مسؤول اللوحة. من غيره الحساب مش هيتعمل.</p>' +
+    '</form>';
+
     return '' +
       '<div class="login-wrap">' +
         '<div class="login-card">' +
@@ -576,18 +747,8 @@
             '<img src="assets/icon.svg" alt="" width="44" height="44">' +
             '<div><h1>لوحة التيم</h1><p>متابعة حضور وحركة الفريق</p></div>' +
           '</div>' +
-          '<form id="loginForm" novalidate>' +
-            '<div class="field">' +
-              '<label for="email">الإيميل</label>' +
-              '<input id="email" name="email" type="email" inputmode="email" autocomplete="username" dir="ltr" placeholder="name@company.com" value="' + (DEMO ? DEMO_EMAIL : '') + '">' +
-            '</div>' +
-            '<div class="field">' +
-              '<label for="password">الباسورد</label>' +
-              '<input id="password" name="password" type="password" autocomplete="current-password" dir="ltr" placeholder="••••••••" value="' + (DEMO ? DEMO_PASS : '') + '">' +
-            '</div>' +
-            '<button class="btn btn-primary btn-block" type="submit" id="loginBtn">دخول</button>' +
-            '<p class="login-error" id="loginError"></p>' +
-          '</form>' +
+          tabs +
+          (tab === 'signup' ? signupForm : loginForm) +
           (DEMO ? '<div class="demo-note"><b>وضع تجريبي</b>البيانات هنا محفوظة في المتصفح بس، ومش مربوطة بـ Supabase.<br>الدخول: <code>' + DEMO_EMAIL + '</code> / <code>' + DEMO_PASS + '</code><br>عشان تشغّله بجد، املأ <code>config.js</code> بمفاتيح مشروعك.</div>' : '') +
         '</div>' +
       '</div>';
@@ -600,7 +761,7 @@
     }
     return '<nav class="nav">' +
       a('#/board', '▦', 'اللوحة', 'board') +
-      a('#/move', '⇄', 'نقل', 'move') +
+      (canEdit() ? a('#/move', '⇄', 'نقل', 'move') : '') +
       a('#/settings', '⚙', 'الإعدادات', 'settings') +
       '</nav>';
   }
@@ -611,15 +772,22 @@
     return '<div class="shell">' +
       '<header class="topbar"><div class="topbar-row">' +
         '<h1>' + (TITLES[route.name] || 'لوحة التيم') + '</h1>' +
-        '<span class="sub">' + monthLabel() + '</span>' +
+        '<button class="icon-btn icon-only" data-action="theme" type="button" ' +
+          'title="' + (currentTheme() === 'dark' ? 'الوضع الفاتح' : 'الوضع الغامق') + '" ' +
+          'aria-label="' + (currentTheme() === 'dark' ? 'تحويل للوضع الفاتح' : 'تحويل للوضع الغامق') + '">' +
+          themeIcon(currentTheme()) + '</button>' +
         '<button class="icon-btn" data-action="logout" type="button">خروج</button>' +
       '</div></header>' +
       '<main class="main">' +
         (DEMO ? '<div class="banner">وضع تجريبي — البيانات في المتصفح بس. املأ <b>config.js</b> بمفاتيح Supabase عشان يشتغل بجد.</div>' : '') +
         (state.error ? '<div class="banner err">' + esc(state.error) + '</div>' : '') +
+        (state.role === 'pending'
+          ? '<div class="banner err">حسابك لسه مش مفعّل. كلّم مسؤول اللوحة عشان يحدد صلاحيتك.</div>'
+          : '') +
         inner +
       '</main>' +
       navBar(route) +
+      statusSheet() +
     '</div>';
   }
 
@@ -639,7 +807,9 @@
     function locChip(l) {
       var on = state.filters.location === l;
       return '<button type="button" class="chip sm' + (on ? ' is-active' : '') +
-        '" data-action="filter-location" data-value="' + esc(l) + '">' + esc(l) +
+        '" data-action="filter-location" data-value="' + esc(l) + '">' +
+        '<span class="dot" style="background:' + (LOC_COLOR[l] || '#64748b') + '"></span>' +
+        esc(LOC_SHORT[l] || l) +
         ' <span class="num">' + (locCount[l] || 0) + '</span></button>';
     }
 
@@ -647,25 +817,51 @@
       var on = state.filters.status === st;
       return '<button type="button" class="chip sm' + (on ? ' is-active' : '') +
         '" data-action="filter-status" data-value="' + esc(st) + '">' +
-        '<span class="dot" style="background:' + statusColor(st) + '"></span>' + esc(st) +
-        ' <span class="num">' + (stCount[st] || 0) + '</span></button>';
+        '<span class="glyph" style="color:' + statusColor(st) + '">' + (STATUS_GLYPH[st] || '●') + '</span>' +
+        esc(st) + ' <span class="num">' + (stCount[st] || 0) + '</span></button>';
     }
 
-    function levelChip(level, label, color, n) {
+    function levelChip(level, glyph, title, n) {
       var on = state.filters.level === level;
       return '<button type="button" class="chip sm warn-' + level + (on ? ' is-active' : '') +
-        '" data-action="filter-level" data-value="' + level + '">' +
-        '<span class="dot" style="background:' + color + '"></span>' + label +
+        '" data-action="filter-level" data-value="' + level + '" title="' + title + '" aria-label="' + title + '">' +
+        '<span class="glyph">' + glyph + '</span>' +
         ' <span class="num">' + n + '</span></button>';
     }
 
     var items = filteredPeople(stats);
     var hasFilter = !!(state.filters.q || state.filters.location || state.filters.status || state.filters.level);
 
+    var halves = TEAMS.map(function (t) {
+      var team = items.filter(function (p) { return teamOf(p) === t.key; });
+      if (!team.length) return '';
+
+      var staff = team.filter(function (p) { return p.kind !== 'كاجوال'; });
+      var casual = team.filter(function (p) { return p.kind === 'كاجوال'; });
+
+      function group(label, arr) {
+        if (!arr.length) return '';
+        return '<div class="group-label">' + label + '<span class="num">' + arr.length + '</span></div>' +
+          '<div class="list">' + arr.map(function (p) { return personRow(p, stats[p.id]); }).join('') + '</div>';
+      }
+
+      return '<section class="half ' + t.cls + '">' +
+        '<header class="half-head">' +
+          '<span class="half-tag">' + esc(t.tag) + '</span>' +
+          '<span class="half-name">' + esc(t.name) + '</span>' +
+          '<span class="half-count">' + team.length + '</span>' +
+        '</header>' +
+        '<div class="half-body">' +
+          group('موظفين', staff) +
+          group('كاجوال', casual) +
+        '</div>' +
+      '</section>';
+    }).join('');
+
     return '' +
       '<div class="card sum-card">' +
-        '<div class="sum-row"><span class="sum-label">المواقع</span><div class="chips">' +
-          '<button type="button" class="chip sm' + (state.filters.location ? '' : ' is-active') + '" data-action="filter-location" data-value="">الكل</button>' +
+        '<div class="sum-row"><span class="sum-label">' + monthLabel() + '</span><div class="chips">' +
+          '<button type="button" class="chip sm' + (state.filters.location ? '' : ' is-active') + '" data-action="filter-location" data-value="">كل الأماكن</button>' +
           LOCATIONS.map(locChip).join('') +
         '</div></div>' +
         '<div class="sum-row"><span class="sum-label">الحالات</span><div class="chips">' +
@@ -673,15 +869,15 @@
           STATUSES.map(stChip).join('') +
         '</div></div>' +
         '<div class="sum-row"><span class="sum-label">التحذير</span><div class="chips">' +
-          levelChip('red', 'مش مكمل', '#dc2626', red) +
-          levelChip('yellow', 'لسه محتاج', '#d97706', yellow) +
+          levelChip('red', '×', 'مش هيلحق يكمل الشهر', red) +
+          levelChip('yellow', '!', 'لسه محتاج أيام', yellow) +
         '</div></div>' +
       '</div>' +
 
       '<div class="toolbar">' +
         '<div class="search-row">' +
-          '<input class="search-input" id="q" type="search" placeholder="ابحث بالاسم…" value="' + esc(state.filters.q) + '" autocomplete="off">' +
-          (hasFilter ? '<button type="button" class="btn btn-sm btn-ghost" data-action="clear-filters">مسح</button>' : '') +
+          '<input class="search-input" id="q" type="search" placeholder="ابحث بالاسم أو الرقم…" value="' + esc(state.filters.q) + '" autocomplete="off">' +
+          '<button type="button" class="btn btn-sm btn-ghost" id="clearBtn" data-action="clear-filters"' + (hasFilter ? '' : ' hidden') + '>مسح</button>' +
         '</div>' +
         '<div class="sort-row">' +
           '<span class="sort-label">الترتيب</span>' +
@@ -689,17 +885,30 @@
             '<button type="button" data-action="sort" data-value="level" aria-pressed="' + (state.sort === 'level') + '">التحذيرات</button>' +
             '<button type="button" data-action="sort" data-value="name" aria-pressed="' + (state.sort === 'name') + '">الاسم</button>' +
           '</span>' +
+          '<button type="button" class="btn btn-sm btn-ghost export-btn" data-action="export" ' +
+            'title="تنزيل الشهر كملف Excel" aria-label="تصدير الشهر إلى Excel">' +
+            '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true">' +
+              '<path d="M12 3v11m0 0l-4-4m4 4l4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+              '<path d="M4 17v2.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+            '</svg>Excel</button>' +
         '</div>' +
       '</div>' +
 
       '<div class="count-line" id="countLine">' + items.length + ' من ' + state.people.length + ' شخص</div>' +
-      '<div class="list" id="boardList">' +
-        (items.length ? items.map(function (p) { return personRow(p, stats[p.id]); }).join('') : '<div class="empty">مفيش حد مطابق للفلتر</div>') +
+      '<div class="board" id="boardList">' +
+        (items.length ? halves : '<div class="empty">مفيش حد مطابق للفلتر</div>') +
       '</div>';
+  }
+
+  function teamOf(p) {
+    if (p.team === 'A-R' || p.team === 'ZM&GH') return p.team;
+    return p.location === 'أبو رديس' ? 'A-R' : 'ZM&GH';
   }
 
   function filteredPeople(stats) {
     var q = norm(state.filters.q);
+    var qNum = numKey(state.filters.q);
+
     var out = state.people.filter(function (p) {
       if (state.filters.location && p.location !== state.filters.location) return false;
       if (state.filters.status && p.status !== state.filters.status) return false;
@@ -707,9 +916,14 @@
         var lv = stats[p.id] ? stats[p.id].level : 'ok';
         if (lv !== state.filters.level) return false;
       }
-      if (q && norm(p.name).indexOf(q) < 0) return false;
+      if (q) {
+        var hitName = norm(p.name).indexOf(q) >= 0;
+        var hitNum = qNum && p.emp_no && numKey(p.emp_no).indexOf(qNum) >= 0;
+        if (!hitName && !hitNum) return false;
+      }
       return true;
     });
+
     out.sort(function (a, b) {
       if (state.sort === 'level') {
         var ra = stats[a.id] ? LEVEL_RANK[stats[a.id].level] : 3;
@@ -718,24 +932,75 @@
       }
       return String(a.name).localeCompare(String(b.name), 'ar');
     });
+
     return out;
   }
 
   function personRow(p, st) {
     var level = st ? st.level : 'ok';
     var v = st ? st.verdict : null;
-    var sub = esc(p.location) + ' · شغل ' + (st ? st.work : 0) + '/' + state.settings.workTarget +
+    var locC = LOC_COLOR[p.location] || '#64748b';
+
+    var meta = '<span class="loc-dot" style="background:' + locC + '" aria-hidden="true"></span>' +
+      esc(LOC_SHORT[p.location] || p.location) +
+      (p.emp_no ? ' · #' + esc(p.emp_no) : '') +
+      (p.kind ? ' · ' + esc(p.kind) : '');
+
+    var sub = 'شغل ' + (st ? st.work : 0) + '/' + state.settings.workTarget +
       ' · إجازة ' + (st ? st.leave : 0) + '/' + state.settings.leaveTarget;
-    return '<button type="button" class="person level-' + level + '" data-action="open" data-id="' + esc(p.id) + '">' +
-      '<span class="person-main">' +
+
+    return '<div class="person level-' + level + '">' +
+      '<button type="button" class="person-main" data-action="open" data-id="' + esc(p.id) + '">' +
         '<span class="person-name">' + esc(p.name) + '</span>' +
+        '<span class="person-meta">' + meta + '</span>' +
         '<span class="person-sub">' + sub + '</span>' +
-      '</span>' +
+      '</button>' +
       '<span class="person-side">' +
-        pill(p.status) +
+        (canEdit()
+          ? '<button type="button" class="status-btn" data-action="sheet-open" data-id="' + esc(p.id) + '" ' +
+              'title="تغيير الحالة" aria-label="تغيير حالة ' + esc(p.name) + ' — الحالية ' + esc(p.status) + '">' +
+              pill(p.status) +
+              '<svg class="status-caret" viewBox="0 0 24 24" width="12" height="12" aria-hidden="true">' +
+                '<path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>' +
+              '</svg>' +
+            '</button>'
+          : pill(p.status)) +
         (level === 'ok' ? '' : warnBadge(level, v ? v.total : 0)) +
       '</span>' +
-    '</button>';
+    '</div>';
+  }
+
+  // قائمة تغيير الحالة — بتطلع من تحت على الموبايل، وبتبان في النص على الشاشة الكبيرة
+  function statusSheet() {
+    if (!state.sheet) return '';
+    var p = personById(state.sheet.personId);
+    if (!p) return '';
+
+    var opts = STATUSES.map(function (st) {
+      var c = statusColor(st);
+      var on = p.status === st;
+      return '<button type="button" class="sheet-opt' + (on ? ' is-on' : '') + '" ' +
+        'data-action="sheet-pick" data-id="' + esc(p.id) + '" data-value="' + esc(st) + '"' +
+        (on ? ' aria-current="true"' : '') + '>' +
+        '<span class="sheet-glyph" style="color:' + c + '" aria-hidden="true">' + (STATUS_GLYPH[st] || '●') + '</span>' +
+        '<span class="sheet-lbl">' + esc(st) + '</span>' +
+        (on ? '<span class="sheet-on">الحالية</span>' : '') +
+      '</button>';
+    }).join('');
+
+    return '<div class="sheet-wrap">' +
+      '<div class="sheet-backdrop" data-action="sheet-close"></div>' +
+      '<div class="sheet" role="dialog" aria-modal="true" aria-label="تغيير حالة ' + esc(p.name) + '">' +
+        '<div class="sheet-grip" aria-hidden="true"></div>' +
+        '<div class="sheet-head">' +
+          '<b>' + esc(p.name) + '</b>' +
+          '<span class="muted">' + esc(LOC_SHORT[p.location] || p.location) +
+            (p.emp_no ? ' · #' + esc(p.emp_no) : '') + '</span>' +
+        '</div>' +
+        '<div class="sheet-opts">' + opts + '</div>' +
+        '<button type="button" class="btn btn-ghost btn-block" data-action="sheet-close">إلغاء</button>' +
+      '</div>' +
+    '</div>';
   }
 
   function viewPerson(id) {
@@ -763,9 +1028,9 @@
 
     var verdictText;
     if (v.level === 'red') {
-      verdictText = 'مش مكمل: محتاج ' + v.total + ' يوم (' + v.remainingWork + ' شغل + ' + v.remainingLeave + ' إجازة) ومتبقي ' + v.daysLeft + ' يوم في الشهر.';
+      verdictText = '× محتاج ' + v.total + ' يوم (' + v.remainingWork + ' شغل + ' + v.remainingLeave + ' إجازة) ومتبقي ' + v.daysLeft + ' يوم في الشهر — مش هيلحق.';
     } else if (v.level === 'yellow') {
-      verdictText = 'لسه محتاج ' + v.total + ' يوم (' + v.remainingWork + ' شغل + ' + v.remainingLeave + ' إجازة) ومتبقي ' + v.daysLeft + ' — الوقت ضيق.';
+      verdictText = '! لسه محتاج ' + v.total + ' يوم (' + v.remainingWork + ' شغل + ' + v.remainingLeave + ' إجازة) ومتبقي ' + v.daysLeft + ' — الوقت ضيق.';
     } else if (v.total === 0) {
       verdictText = 'الهدفين اتحققوا — مفيش أيام ناقصة.';
     } else {
@@ -777,7 +1042,12 @@
         '<div class="card-head">' +
           '<div class="grow">' +
             '<h2>' + esc(p.name) + '</h2>' +
-            '<div class="muted">' + esc(p.location) + ' · آخر تحديث ' + (hist[0] ? fmtDateTime(hist[0].changed_at) : '—') + '</div>' +
+            '<div class="chips" style="margin-top:6px">' +
+              (p.emp_no ? '<span class="chip sm">#' + esc(p.emp_no) + '</span>' : '') +
+              (p.kind ? '<span class="chip sm">' + esc(p.kind) + '</span>' : '') +
+              (p.team ? '<span class="chip sm">' + esc(p.team) + '</span>' : '') +
+            '</div>' +
+            '<div class="muted" style="margin-top:6px">' + esc(p.location) + ' · آخر تحديث ' + (hist[0] ? fmtDateTime(hist[0].changed_at) : '—') + '</div>' +
           '</div>' +
           pill(p.status) +
         '</div>' +
@@ -910,17 +1180,20 @@
           '<div class="field"><label for="warnThreshold">هامش التحذير (أيام)</label><input id="warnThreshold" type="number" min="0" max="30" inputmode="numeric" value="' + state.settings.warnThreshold + '"></div>' +
         '</div>' +
         '<p class="muted">الناقص = (هدف الشغل − أيام الشغل) + (هدف الإجازة − أيام الإجازة). أحمر = الناقص أكتر من الأيام اللي فاضلة في الشهر. أصفر = لسه ناقص أيام والوقت ضيق. عادي = في وقت كفاية.</p>' +
-        '<div class="row-actions">' +
-          '<button type="button" class="btn btn-primary" data-action="save-settings">حفظ</button>' +
-          '<button type="button" class="btn btn-ghost" data-action="reset-settings">استعادة الافتراضي</button>' +
-        '</div>' +
+        (canEdit()
+          ? '<div class="row-actions">' +
+              '<button type="button" class="btn btn-primary" data-action="save-settings">حفظ</button>' +
+              '<button type="button" class="btn btn-ghost" data-action="reset-settings">استعادة الافتراضي</button>' +
+            '</div>'
+          : '<p class="muted">حسابك للعرض بس — مش مسموح تعدّل الأهداف.</p>') +
       '</div>' +
 
       (DEMO ? '<div class="card"><h3>الوضع التجريبي</h3><p class="muted">البيانات دي تجريبية في المتصفح. تقدر ترجّعها زي ما كانت.</p><div class="row-actions"><button type="button" class="btn btn-ghost" data-action="demo-reset">إعادة توليد البيانات التجريبية</button></div></div>' : '') +
 
       '<div class="card">' +
         '<h3>معلومات</h3>' +
-        '<p class="muted">الحساب: ' + esc(state.session ? state.session.email : '—') + '<br>' +
+        '<p class="muted">الحساب: ' + esc(state.session ? state.session.email : '—') +
+        (ROLE_LABEL[state.role] ? ' · ' + ROLE_LABEL[state.role] : '') + '<br>' +
         'الوضع: ' + (DEMO ? 'تجريبي (بدون Supabase)' : 'متصل بـ Supabase') + '<br>' +
         'عدد الأشخاص: ' + state.people.length + '</p>' +
       '</div>';
@@ -973,9 +1246,29 @@
     if (!listEl) return;
     var stats = computeStats().byPerson;
     var items = filteredPeople(stats);
+
     listEl.innerHTML = items.length
-      ? items.map(function (p) { return personRow(p, stats[p.id]); }).join('')
+      ? TEAMS.map(function (t) {
+          var team = items.filter(function (p) { return teamOf(p) === t.key; });
+          if (!team.length) return '';
+          var staff = team.filter(function (p) { return p.kind !== 'كاجوال'; });
+          var casual = team.filter(function (p) { return p.kind === 'كاجوال'; });
+          function group(label, arr) {
+            if (!arr.length) return '';
+            return '<div class="group-label">' + label + '<span class="num">' + arr.length + '</span></div>' +
+              '<div class="list">' + arr.map(function (p) { return personRow(p, stats[p.id]); }).join('') + '</div>';
+          }
+          return '<section class="half ' + t.cls + '">' +
+            '<header class="half-head">' +
+              '<span class="half-tag">' + esc(t.tag) + '</span>' +
+              '<span class="half-name">' + esc(t.name) + '</span>' +
+              '<span class="half-count">' + team.length + '</span>' +
+            '</header>' +
+            '<div class="half-body">' + group('موظفين', staff) + group('كاجوال', casual) + '</div>' +
+          '</section>';
+        }).join('')
       : '<div class="empty">مفيش حد مطابق للفلتر</div>';
+
     var cl = el('countLine');
     if (cl) cl.textContent = items.length + ' من ' + state.people.length + ' شخص';
   }
@@ -996,6 +1289,7 @@
     try {
       var s = await api.signIn(email.trim(), pass);
       state.session = s;
+      await loadRole();
       await reload();
       startRealtime();
       location.hash = '#/board';
@@ -1004,6 +1298,101 @@
       if (errEl) errEl.textContent = e.message || String(e);
     } finally {
       if (btn) { btn.disabled = false; btn.textContent = 'دخول'; }
+    }
+  }
+
+  async function doSignup() {
+    var email = ((el('suEmail') || {}).value || '').trim();
+    var pass = (el('suPassword') || {}).value || '';
+    var code = ((el('suCode') || {}).value || '').trim().toUpperCase();
+    var errEl = el('signupError');
+    var btn = el('signupBtn');
+
+    function fail(msg) { if (errEl) errEl.textContent = msg; }
+    if (errEl) errEl.textContent = '';
+
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) { fail('اكتب إيميل صح.'); return; }
+    if (pass.length < 8) { fail('الباسورد لازم 8 حروف أو أرقام على الأقل.'); return; }
+    if (!code) { fail('اكتب كود الدعوة.'); return; }
+
+    if (btn) { btn.disabled = true; btn.textContent = 'بيعمل الحساب…'; }
+    try {
+      await api.signUp(email, pass, code);
+      var sess = await api.signIn(email, pass);
+      state.session = sess;
+      await loadRole();
+      await reload();
+      startRealtime();
+      location.hash = '#/board';
+      render();
+      toast('الحساب اتعمل — أهلاً بيك');
+    } catch (e) {
+      fail(e.message || String(e));
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = 'إنشاء الحساب'; }
+    }
+  }
+
+  // تغيير الحالة بضغطة من كارت الشخص
+  async function doQuickStatus(id, st) {
+    var p = personById(id);
+    if (!p) return;
+    if (p.status === st) { state.sheet = null; render(); return; }
+
+    var before = p.status;
+    state.sheet = null;
+    p.status = st;          // تحديث فوري في الشاشة
+    render();
+
+    try {
+      var res = await api.updatePerson(id, { status: st });
+      await reload();
+      render();
+      if (res && res.notified === false) toast('اتحفظ، بس إشعار تليجرام فشل', true);
+      else toast(p.name + ' → ' + st);
+    } catch (e) {
+      p.status = before;
+      try { await reload(); } catch (e2) { /* ignore */ }
+      render();
+      toast(e.message || 'مش قادر أحفظ', true);
+    }
+  }
+
+  // تصدير الشهر لملف Excel
+  function doExport() {
+    if (!window.MiniXLSX) { toast('ملف التصدير مش متحمّل', true); return; }
+    var stats = computeStats().byPerson;
+
+    var rows = state.people.slice().sort(function (a, b) {
+      var la = LOCATIONS.indexOf(a.location), lb = LOCATIONS.indexOf(b.location);
+      if (la !== lb) return la - lb;
+      var ka = a.kind === 'كاجوال' ? 1 : 0, kb = b.kind === 'كاجوال' ? 1 : 0;
+      if (ka !== kb) return ka - kb;
+      return String(a.name).localeCompare(String(b.name), 'ar');
+    }).map(function (p) {
+      var st = stats[p.id] || { work: 0, leave: 0 };
+      return [
+        p.name,
+        p.emp_no || '',
+        p.kind || '',
+        p.location,
+        p.status,
+        st.work || 0,
+        st.leave || 0
+      ];
+    });
+
+    var head = ['الاسم', 'الكود', 'النوع', 'المكان', 'الحالة', 'أيام الشغل', 'أيام الإجازة'];
+    var now = new Date();
+    // اسم لاتيني بسيط — أسماء الملفات العربي بتتلغبط في التنزيل على بعض المتصفحات
+    var fname = 'team-board-' + now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '.xlsx';
+
+    try {
+      window.MiniXLSX.download(fname, 'لوحة التيم', head, rows, [26, 12, 10, 24, 10, 12, 13]);
+      toast('نزّل الملف — ' + rows.length + ' شخص');
+    } catch (e) {
+      console.error('export', e);
+      toast('مش قادر أعمل الملف', true);
     }
   }
 
@@ -1065,9 +1454,21 @@
   }
 
   document.addEventListener('submit', function (e) {
-    if (e.target && e.target.id === 'loginForm') {
+    if (!e.target) return;
+    if (e.target.id === 'loginForm') {
       e.preventDefault();
       doLogin();
+    } else if (e.target.id === 'signupForm') {
+      e.preventDefault();
+      doSignup();
+    }
+  });
+
+  // Escape يقفل قائمة الحالة
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && state.sheet) {
+      state.sheet = null;
+      render();
     }
   });
 
@@ -1077,6 +1478,10 @@
     if (t.id === 'q') {
       state.filters.q = t.value;
       refreshList();
+      var cb = el('clearBtn');
+      if (cb) {
+        cb.hidden = !(state.filters.q || state.filters.location || state.filters.status || state.filters.level);
+      }
     } else if (t.dataset && t.dataset.color) {
       state.settings.colors[t.dataset.color] = t.value;
     }
@@ -1104,6 +1509,18 @@
     var id = btn.getAttribute('data-id');
 
     if (a === 'logout') { doLogout(); return; }
+    if (a === 'theme') { toggleTheme(); return; }
+    if (a === 'auth-tab') {
+      state.authTab = v === 'signup' ? 'signup' : 'login';
+      render();
+      var first = el(state.authTab === 'signup' ? 'suEmail' : 'email');
+      if (first) { try { first.focus(); } catch (err) { /* ignore */ } }
+      return;
+    }
+    if (a === 'export') { doExport(); return; }
+    if (a === 'sheet-open') { state.sheet = { personId: id }; render(); return; }
+    if (a === 'sheet-close') { state.sheet = null; render(); return; }
+    if (a === 'sheet-pick') { doQuickStatus(id, v); return; }
 
     if (a === 'open') { location.hash = '#/person/' + encodeURIComponent(id); return; }
     if (a === 'move-for') {
@@ -1194,7 +1611,7 @@
     render();
     try {
       state.session = await api.getSession();
-      if (state.session) await reload();
+      if (state.session) { await loadRole(); await reload(); }
     } catch (e) {
       state.error = e.message || String(e);
     }
@@ -1215,5 +1632,6 @@
     render();
   }
 
+  applyTheme(currentTheme());
   boot();
 })();
