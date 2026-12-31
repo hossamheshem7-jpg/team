@@ -29,6 +29,10 @@
     'رأس غارب': 'رأس غارب'
   };
 
+  // ربط الفريق بالمكان (للنقل الدائم)
+  var LOC_OF_TEAM = { 'A-R': 'أبو رديس', 'ZM&GH': 'القاهرة · زهراء المعادي' };
+  var TEAM_OF_LOC = { 'أبو رديس': 'A-R', 'القاهرة · زهراء المعادي': 'ZM&GH' };
+
   // النصين
   var TEAMS = [
     { key: 'A-R', tag: 'A\\R', name: 'أبو رديس', cls: 'half-ar' },
@@ -196,7 +200,7 @@
     filters: { q: '', location: '', status: '', level: '' },
     sort: 'level', // level = التحذيرات الأول | name = بالاسم
     route: { name: 'board', id: null },
-    move: { personId: null, location: '', status: '' },
+    move: { personId: null, location: '', status: '', mode: 'temp', team: '' },
     authTab: 'login',   // login | signup
     role: '',           // admin | member | viewer | pending | '' (مش معروف)
     sheet: null,        // { personId } — قائمة تغيير الحالة السريعة
@@ -563,6 +567,7 @@
         var fromLoc = p.location, fromStatus = p.status;
         if (patch.location) p.location = patch.location;
         if (patch.status) p.status = patch.status;
+        if (patch.team) p.team = patch.team;
         if (fromLoc !== p.location || fromStatus !== p.status) {
           d.movements.push({
             id: 'demo-mv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 7),
@@ -1270,18 +1275,46 @@
         state.move.personId = p0.id;
         state.move.location = p0.location;
         state.move.status = p0.status;
+        state.move.mode = 'temp';
+        state.move.team = '';
       }
     }
     var p = personById(state.move.personId);
     if (!p) return '<div class="card"><p class="muted">مفيش أشخاص. ضيف الأسماء الأول.</p></div>';
 
-    var opts = state.people.map(function (x) {
+    var team = teamOf(p);
+    var perm = state.move.mode === 'perm';
+
+    var opts = state.people.filter(function (x) { return x.active !== false; }).map(function (x) {
       return '<option value="' + esc(x.id) + '"' + (x.id === p.id ? ' selected' : '') + '>' + esc(x.name) + ' — ' + esc(x.location) + ' / ' + esc(x.status) + '</option>';
     }).join('');
 
-    var locPicks = LOCATIONS.map(function (l) {
-      return '<button type="button" class="pick" data-action="pick-location" data-value="' + esc(l) + '" aria-pressed="' + (state.move.location === l) + '">' + esc(l) + '</button>';
-    }).join('');
+    var modes = '<div class="seg seg-mode" role="group" aria-label="نوع النقل">' +
+      '<button type="button" data-action="move-mode" data-value="temp" aria-pressed="' + (!perm) + '">مؤقت — المكان بس</button>' +
+      '<button type="button" data-action="move-mode" data-value="perm" aria-pressed="' + perm + '">دائم — الفريق والمكان</button>' +
+    '</div>' +
+    '<p class="move-hint">' + (perm
+      ? 'النقل الدائم بيغيّر الفريق والمكان مع بعض، فالشخص بيتنقل للعمود التاني.'
+      : 'النقل المؤقت بيغيّر المكان بس، والشخص بيفضل في عمود فريقه زي ما هو.') + '</p>';
+
+    var locPicks;
+    if (perm) {
+      locPicks = TEAMS.map(function (t) {
+        var loc = LOC_OF_TEAM[t.key];
+        var isCur = t.key === team;
+        var on = state.move.team === t.key;
+        return '<button type="button" class="pick' + (isCur ? ' is-current' : '') + '" ' +
+          'data-action="pick-team" data-value="' + esc(t.key) + '" aria-pressed="' + on + '"' +
+          (isCur ? ' disabled' : '') + '>' +
+          '<span class="pick-team-tag">' + esc(t.tag) + '</span> ' + esc(t.name) +
+          (isCur ? ' <span class="tag-off">الحالي</span>' : '') +
+        '</button>';
+      }).join('');
+    } else {
+      locPicks = LOCATIONS.map(function (l) {
+        return '<button type="button" class="pick" data-action="pick-location" data-value="' + esc(l) + '" aria-pressed="' + (state.move.location === l) + '">' + esc(l) + '</button>';
+      }).join('');
+    }
 
     var stPicks = STATUSES.map(function (st) {
       var c = statusColor(st);
@@ -1289,7 +1322,16 @@
         '<span class="dot" style="background:' + c + '"></span>' + esc(st) + '</button>';
     }).join('');
 
-    var changed = (state.move.location !== p.location) || (state.move.status !== p.status);
+    var targetTeam = perm ? (state.move.team || '') : team;
+    var targetLoc = perm ? (targetTeam ? LOC_OF_TEAM[targetTeam] : p.location) : state.move.location;
+    var changed = (targetLoc !== p.location) || (targetTeam !== team) || (state.move.status !== p.status);
+
+    var fromLabel = team + ' / ' + p.location + ' / ' + p.status;
+    var toLabel = targetTeam + ' / ' + targetLoc + ' / ' + state.move.status;
+
+    var confirmLabel = !changed
+      ? 'اختار تغيير الأول'
+      : (perm ? 'تأكيد النقل الدائم' : 'تأكيد النقل المؤقت');
 
     return '' +
       '<div class="card">' +
@@ -1297,20 +1339,25 @@
           '<label for="movePerson">الشخص</label>' +
           '<select id="movePerson">' + opts + '</select>' +
         '</div>' +
-        '<div class="muted">الحالي: ' + esc(p.location) + ' · ' + esc(p.status) + '</div>' +
+        '<div class="muted">الحالي: ' + esc(team) + ' · ' + esc(p.location) + ' · ' + esc(p.status) + '</div>' +
       '</div>' +
 
       '<div class="card">' +
-        '<h3>المكان الجديد</h3>' +
-        '<div class="picker">' + locPicks + '</div>' +
+        '<h3>نوع النقل</h3>' +
+        modes +
+
+        '<h3 style="margin-top:14px">' + (perm ? 'الفريق الجديد' : 'المكان الجديد') + '</h3>' +
+        '<div class="picker' + (perm ? ' picker-team' : '') + '">' + locPicks + '</div>' +
+
         '<h3 style="margin-top:14px">الحالة الجديدة</h3>' +
         '<div class="picker">' + stPicks + '</div>' +
+
         '<div class="diff">' +
-          'من <b>' + esc(p.location) + ' / ' + esc(p.status) + '</b><br>' +
-          'إلى <b>' + esc(state.move.location) + ' / ' + esc(state.move.status) + '</b>' +
+          'من <b>' + esc(fromLabel) + '</b><br>' +
+          'إلى <b>' + esc(toLabel) + '</b>' +
         '</div>' +
         '<button type="button" class="btn btn-primary btn-block" data-action="confirm-move"' + (changed ? '' : ' disabled') + '>' +
-          (changed ? 'تأكيد النقل' : 'اختار تغيير الأول') +
+          confirmLabel +
         '</button>' +
       '</div>';
   }
@@ -1432,6 +1479,7 @@
 
         '<div class="field">' +
           '<label>الفريق</label>' + seg('team', ['A-R', 'ZM&GH']) +
+          '<p class="field-hint">الفريق = العمود اللي بيظهر فيه. للنقل الدائم استخدم تاب «نقل».</p>' +
         '</div>' +
 
         '<div class="field">' +
@@ -1716,7 +1764,7 @@
     state.session = null;
     state.people = [];
     state.movements = [];
-    state.move = { personId: null, location: '', status: '' };
+    state.move = { personId: null, location: '', status: '', mode: 'temp', team: '' };
     location.hash = '#/login';
     render();
   }
@@ -1724,8 +1772,15 @@
   async function doConfirmMove() {
     var p = personById(state.move.personId);
     if (!p) return;
+
+    var team = teamOf(p);
+    var perm = state.move.mode === 'perm';
+    var targetTeam = perm ? (state.move.team || team) : team;
+    var targetLoc = perm ? LOC_OF_TEAM[targetTeam] : state.move.location;
+
     var patch = {};
-    if (state.move.location !== p.location) patch.location = state.move.location;
+    if (targetLoc && targetLoc !== p.location) patch.location = targetLoc;
+    if (targetTeam !== team) patch.team = targetTeam;
     if (state.move.status !== p.status) patch.status = state.move.status;
     if (!Object.keys(patch).length) { toast('مفيش تغيير'); return; }
 
@@ -1735,7 +1790,7 @@
       var res = await api.updatePerson(p.id, patch);
       await reload();
       toast(res && res.notified === false ? 'اتحفظ، بس إشعار تليجرام فشل' : 'اتحفظ', !!(res && res.notified === false));
-      state.move = { personId: null, location: '', status: '' };
+      state.move = { personId: null, location: '', status: '', mode: 'temp', team: '' };
       location.hash = '#/board';
       render();
     } catch (e) {
@@ -1930,6 +1985,25 @@
 
     if (a === 'pick-location') { state.move.location = v; render(); return; }
     if (a === 'pick-status') { state.move.status = v; render(); return; }
+    if (a === 'move-mode') {
+      var pMode = personById(state.move.personId);
+      state.move.mode = v === 'perm' ? 'perm' : 'temp';
+      if (state.move.mode === 'perm' && pMode) {
+        var curTeam = teamOf(pMode);
+        state.move.team = curTeam === 'A-R' ? 'ZM&GH' : 'A-R';
+        state.move.location = LOC_OF_TEAM[state.move.team];
+      } else if (pMode) {
+        state.move.location = pMode.location;
+      }
+      render();
+      return;
+    }
+    if (a === 'pick-team') {
+      state.move.team = v;
+      state.move.location = LOC_OF_TEAM[v] || state.move.location;
+      render();
+      return;
+    }
     if (a === 'confirm-move') { doConfirmMove(); return; }
 
     if (a === 'seg') {
