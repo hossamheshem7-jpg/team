@@ -200,6 +200,9 @@
     authTab: 'login',   // login | signup
     role: '',           // admin | member | viewer | pending | '' (مش معروف)
     sheet: null,        // { personId } — قائمة تغيير الحالة السريعة
+    month: { y: new Date().getFullYear(), m: new Date().getMonth() }, // الشهر المعروض
+    carryIn: {},        // آخر حالة لكل شخص قبل أول الشهر المعروض
+    form: null,         // مسودة إضافة/تعديل شخص
     busy: false
   };
 
@@ -393,9 +396,43 @@
 
   /* ================= طبقة البيانات ================= */
 
-  function monthStartISO() {
+  function isCurrentMonth(mo) {
     var n = new Date();
-    return new Date(n.getFullYear(), n.getMonth(), 1, 0, 0, 0, 0).toISOString();
+    return mo.y === n.getFullYear() && mo.m === n.getMonth();
+  }
+
+  function monthStartISO(mo) {
+    return new Date(mo.y, mo.m, 1, 0, 0, 0, 0).toISOString();
+  }
+
+  function monthEndISO(mo) {
+    return new Date(mo.y, mo.m + 1, 1, 0, 0, 0, 0).toISOString();
+  }
+
+  // بنحمّل ١٢٠ يوم قبل الشهر — عشان نعرف حالة كل شخص في أول يوم من الشهر المعروض
+  function monthLoadFromISO(mo) {
+    return new Date(mo.y, mo.m, 1 - 120, 0, 0, 0, 0).toISOString();
+  }
+
+  function monthName(mo) {
+    return AR_MONTHS[mo.m] + ' ' + mo.y;
+  }
+
+  function shiftMonth(delta) {
+    var d = new Date(state.month.y, state.month.m + delta, 1);
+    state.month = { y: d.getFullYear(), m: d.getMonth() };
+    reload().then(function () { render(); });
+  }
+
+  function arPeopleError(msg) {
+    var m = String(msg || '');
+    if (/people_emp_no_key|duplicate key/i.test(m)) return 'الرقم الوظيفي ده مستخدم بالفعل.';
+    if (/people_kind_chk/i.test(m)) return 'النوع لازم يكون موظف أو كاجوال.';
+    if (/people_location_chk/i.test(m)) return 'المكان مش من الأماكن المعروفة.';
+    if (/people_status_chk/i.test(m)) return 'الحالة لازم تكون يارد أو بريمة أو إجازة.';
+    if (/people_team_chk/i.test(m)) return 'الفريق لازم يكون A-R أو ZM&GH.';
+    if (/row-level security|permission denied/i.test(m)) return 'مش مسموح لك تعدّل — حسابك للعرض بس.';
+    return m;
   }
 
   function arAuthError(msg) {
@@ -484,20 +521,23 @@
       return sb.auth.signOut();
     },
 
-    load: function () {
+    load: function (fromISO, toISO) {
+      var fromMs = new Date(fromISO).getTime();
+      var toMs = new Date(toISO).getTime();
       if (DEMO) {
         var d = demoStore.read();
         return Promise.resolve({
           people: d.people.slice(),
           movements: d.movements.filter(function (mv) {
-            return new Date(mv.changed_at).getTime() >= new Date(monthStartISO()).getTime();
+            var t = new Date(mv.changed_at).getTime();
+            return t >= fromMs && t < toMs;
           }),
           settings: d.settings
         });
       }
       return Promise.all([
-        sb.from('people').select('*').eq('active', true).order('sort_order', { ascending: true }).order('name', { ascending: true }),
-        sb.from('movements').select('*').gte('changed_at', monthStartISO()).order('changed_at', { ascending: true }),
+        sb.from('people').select('*').order('sort_order', { ascending: true }).order('name', { ascending: true }),
+        sb.from('movements').select('*').gte('changed_at', fromISO).lt('changed_at', toISO).order('changed_at', { ascending: true }),
         sb.from('settings').select('data').eq('id', 1).maybeSingle()
       ]).then(function (res) {
         var p = res[0], mv = res[1], st = res[2];
@@ -543,6 +583,85 @@
         return sb.functions.invoke(fnName, { body: { action: 'notify', person_id: id } })
           .then(function (r) { return { notified: !r.error }; })
           .catch(function () { return { notified: false }; });
+      });
+    },
+
+    createPerson: function (row) {
+      if (DEMO) {
+        var d = demoStore.read();
+        var p = {
+          id: 'demo-p-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+          name: row.name,
+          emp_no: row.emp_no || null,
+          kind: row.kind,
+          team: row.team,
+          location: row.location,
+          status: row.status,
+          sort_order: 100,
+          active: row.active !== false
+        };
+        d.people.push(p);
+        d.movements.push({
+          id: 'demo-mv-' + Date.now() + '-n',
+          person_id: p.id,
+          from_location: null, to_location: p.location,
+          from_status: null, to_status: p.status,
+          changed_at: new Date().toISOString(),
+          changed_by_email: state.session ? state.session.email : null,
+          source: 'import'
+        });
+        demoStore.write(d);
+        return Promise.resolve(p);
+      }
+      return sb.from('people').insert(row).select('*').single().then(function (res) {
+        if (res.error) throw new Error(arPeopleError(res.error.message));
+        return res.data;
+      });
+    },
+
+    savePersonFields: function (id, patch, notify) {
+      if (DEMO) {
+        var d = demoStore.read();
+        var p = null;
+        for (var i = 0; i < d.people.length; i++) { if (d.people[i].id === id) { p = d.people[i]; break; } }
+        if (!p) return Promise.reject(new Error('الشخص مش موجود'));
+        var fromLoc = p.location, fromStatus = p.status;
+        Object.keys(patch).forEach(function (k) { p[k] = patch[k]; });
+        if (fromLoc !== p.location || fromStatus !== p.status) {
+          d.movements.push({
+            id: 'demo-mv-' + Date.now() + '-e',
+            person_id: id,
+            from_location: fromLoc, to_location: p.location,
+            from_status: fromStatus, to_status: p.status,
+            changed_at: new Date().toISOString(),
+            changed_by_email: state.session ? state.session.email : null,
+            source: 'web'
+          });
+        }
+        demoStore.write(d);
+        return Promise.resolve({ notified: true });
+      }
+      return sb.from('people').update(patch).eq('id', id).select('*').single().then(function (res) {
+        if (res.error) throw new Error(arPeopleError(res.error.message));
+        if (!notify) return { notified: true };
+        var fnName = CFG.NOTIFY_FUNCTION || 'telegram-webhook';
+        return sb.functions.invoke(fnName, { body: { action: 'notify', person_id: id } })
+          .then(function (r) { return { notified: !r.error }; })
+          .catch(function () { return { notified: false }; });
+      });
+    },
+
+    setActive: function (id, active) {
+      if (DEMO) {
+        var d = demoStore.read();
+        for (var i = 0; i < d.people.length; i++) {
+          if (d.people[i].id === id) { d.people[i].active = !!active; break; }
+        }
+        demoStore.write(d);
+        return Promise.resolve();
+      }
+      return sb.from('people').update({ active: !!active }).eq('id', id).then(function (res) {
+        if (res.error) throw new Error(arPeopleError(res.error.message));
       });
     },
 
@@ -604,12 +723,14 @@
   var LEVEL_RANK = { red: 0, yellow: 1, ok: 2 };
   var ROLE_LABEL = { admin: 'أدمن', member: 'محرّر', viewer: 'مشاهدة', pending: 'لسه مش مفعّل' };
 
-  function computeStats() {
+  function computeStats(mo) {
+    mo = mo || state.month;
     var now = new Date();
-    var y = now.getFullYear(), m = now.getMonth();
+    var y = mo.y, m = mo.m;
+    var live = isCurrentMonth(mo);
     var daysInMonth = new Date(y, m + 1, 0).getDate();
-    var dayOfMonth = now.getDate();
-    var daysLeft = daysInMonth - dayOfMonth;
+    var dayOfMonth = live ? now.getDate() : daysInMonth;
+    var daysLeft = live ? daysInMonth - dayOfMonth : 0;
     var monthStartMs = new Date(y, m, 1, 0, 0, 0, 0).getTime();
 
     var byPerson = {};
@@ -625,7 +746,8 @@
         return new Date(a.changed_at) - new Date(b.changed_at);
       });
 
-      var cur = list.length ? list[0].from_status : p.status;
+      var carry = state.carryIn[p.id];
+      var cur = list.length ? list[0].from_status : (carry ? carry.to_status : p.status);
       var counts = {};
       var idx = 0;
       for (var d = 1; d <= dayOfMonth; d++) {
@@ -654,7 +776,14 @@
       };
     });
 
-    return { byPerson: out, daysLeft: daysLeft, dayOfMonth: dayOfMonth, daysInMonth: daysInMonth };
+    return {
+      byPerson: out,
+      daysLeft: daysLeft,
+      dayOfMonth: dayOfMonth,
+      daysInMonth: daysInMonth,
+      isCurrent: live,
+      month: mo
+    };
   }
 
   /* ================= عناصر واجهة صغيرة ================= */
@@ -762,11 +891,28 @@
     return '<nav class="nav">' +
       a('#/board', '▦', 'اللوحة', 'board') +
       (canEdit() ? a('#/move', '⇄', 'نقل', 'move') : '') +
+      (canEdit()
+        ? a('#/people',
+            '<svg viewBox="0 0 24 24" width="19" height="19" aria-hidden="true">' +
+              '<circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.9"/>' +
+              '<path d="M3.2 20c0-3.2 2.6-5.2 5.8-5.2s5.8 2 5.8 5.2" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"/>' +
+              '<path d="M16.4 11.2a3 3 0 1 0-1.6-5.5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>' +
+              '<path d="M17.2 14.9c2.2.4 3.6 2.1 3.6 4.4" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>' +
+            '</svg>',
+            'أشخاص', 'people')
+        : '') +
       a('#/settings', '⚙', 'الإعدادات', 'settings') +
       '</nav>';
   }
 
-  var TITLES = { board: 'لوحة التيم', person: 'بيانات الشخص', move: 'نقل شخص', settings: 'الإعدادات' };
+  var TITLES = {
+    board: 'لوحة التيم',
+    person: 'بيانات الشخص',
+    move: 'نقل شخص',
+    people: 'إدارة الأشخاص',
+    personForm: 'بيانات شخص',
+    settings: 'الإعدادات'
+  };
 
   function shell(inner, route) {
     return '<div class="shell">' +
@@ -858,9 +1004,18 @@
       '</section>';
     }).join('');
 
+    var live = isCurrentMonth(state.month);
+
     return '' +
       '<div class="card sum-card">' +
-        '<div class="sum-row"><span class="sum-label">' + monthLabel() + '</span><div class="chips">' +
+        '<div class="month-row">' +
+          '<button type="button" class="month-nav" data-action="month-prev" aria-label="الشهر اللي فات">›</button>' +
+          '<span class="month-title">' + monthName(state.month) +
+            (live ? '' : '<span class="month-tag">أرشيف</span>') + '</span>' +
+          '<button type="button" class="month-nav" data-action="month-next" aria-label="الشهر اللي بعده"' +
+            (live ? ' disabled' : '') + '>‹</button>' +
+        '</div>' +
+        '<div class="sum-row"><span class="sum-label">المكان</span><div class="chips">' +
           '<button type="button" class="chip sm' + (state.filters.location ? '' : ' is-active') + '" data-action="filter-location" data-value="">كل الأماكن</button>' +
           LOCATIONS.map(locChip).join('') +
         '</div></div>' +
@@ -894,7 +1049,8 @@
         '</div>' +
       '</div>' +
 
-      '<div class="count-line" id="countLine">' + items.length + ' من ' + state.people.length + ' شخص</div>' +
+      (live ? '' : '<div class="banner archive">أرشيف ' + monthName(state.month) + ' — للقراءة بس. الحالة الحالية بتتعدل من الشهر الحالي.</div>') +
+      '<div class="count-line" id="countLine">' + items.length + ' من ' + state.people.filter(function (p) { return p.active !== false; }).length + ' شخص</div>' +
       '<div class="board" id="boardList">' +
         (items.length ? halves : '<div class="empty">مفيش حد مطابق للفلتر</div>') +
       '</div>';
@@ -910,6 +1066,7 @@
     var qNum = numKey(state.filters.q);
 
     var out = state.people.filter(function (p) {
+      if (p.active === false) return false;
       if (state.filters.location && p.location !== state.filters.location) return false;
       if (state.filters.status && p.status !== state.filters.status) return false;
       if (state.filters.level) {
@@ -956,7 +1113,7 @@
         '<span class="person-sub">' + sub + '</span>' +
       '</button>' +
       '<span class="person-side">' +
-        (canEdit()
+        (canEdit() && isCurrentMonth(state.month)
           ? '<button type="button" class="status-btn" data-action="sheet-open" data-id="' + esc(p.id) + '" ' +
               'title="تغيير الحالة" aria-label="تغيير حالة ' + esc(p.name) + ' — الحالية ' + esc(p.status) + '">' +
               pill(p.status) +
@@ -1052,13 +1209,15 @@
           pill(p.status) +
         '</div>' +
         '<div class="row-actions">' +
-          '<button type="button" class="btn btn-primary" data-action="move-for" data-id="' + esc(p.id) + '">نقل / تغيير الحالة</button>' +
+          (canEdit() && isCurrentMonth(state.month)
+            ? '<button type="button" class="btn btn-primary" data-action="move-for" data-id="' + esc(p.id) + '">نقل / تغيير الحالة</button>'
+            : '') +
           '<a class="btn btn-ghost" href="#/board">رجوع</a>' +
         '</div>' +
       '</div>' +
 
       '<div class="card">' +
-        '<h3>عدّ الأيام — ' + monthLabel() + '<span class="hint">من أول الشهر لليوم (' + s.dayOfMonth + ' يوم)</span></h3>' +
+        '<h3>عدّ الأيام — ' + monthName(state.month) + '<span class="hint">من أول الشهر لـ ' + s.dayOfMonth + ' يوم</span></h3>' +
         barRow('أيام الشغل', st.work, state.settings.workTarget) +
         barRow('أيام الإجازة', st.leave, state.settings.leaveTarget) +
         '<div class="verdict ' + v.level + '">' + verdictText + '</div>' +
@@ -1150,6 +1309,140 @@
       '</div>';
   }
 
+  function viewPeople() {
+    var rows = state.people.filter(function (p) { return p.active !== false; }).slice().sort(function (a, b) {
+      var ao = a.active === false, bo = b.active === false;
+      if (ao !== bo) return ao ? 1 : -1;
+      return String(a.name).localeCompare(String(b.name), 'ar');
+    });
+    var on = rows.filter(function (p) { return p.active !== false; }).length;
+
+    var list = rows.map(function (p) {
+      var locC = LOC_COLOR[p.location] || '#64748b';
+      var off = p.active === false;
+      return '<div class="padmin' + (off ? ' is-off' : '') + '">' +
+        '<div class="padmin-row">' +
+          '<span class="padmin-name">' + esc(p.name) + (off ? '<span class="tag-off">معطّل</span>' : '') + '</span>' +
+          pill(p.status) +
+        '</div>' +
+        '<div class="padmin-row padmin-sub">' +
+          '<span class="person-meta">' +
+            '<span class="loc-dot" style="background:' + locC + '"></span>' +
+            esc(LOC_SHORT[p.location] || p.location) +
+            (p.emp_no ? ' · #' + esc(p.emp_no) : '') +
+            (p.kind ? ' · ' + esc(p.kind) : '') +
+          '</span>' +
+          '<span class="padmin-actions">' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-action="person-edit" data-id="' + esc(p.id) + '">تعديل</button>' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-action="person-toggle" data-id="' + esc(p.id) + '" data-value="' + (off ? 'on' : 'off') + '">' +
+              (off ? 'تفعيل' : 'تعطيل') + '</button>' +
+          '</span>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    return '' +
+      '<div class="card">' +
+        '<div class="card-head">' +
+          '<div class="grow">' +
+            '<h2>الأشخاص</h2>' +
+            '<p class="muted">' + on + ' شغّال · ' + (rows.length - on) + ' معطّل</p>' +
+          '</div>' +
+          (canEdit() ? '<button type="button" class="btn btn-primary btn-sm padmin-add" data-action="person-new">+ إضافة شخص</button>' : '') +
+        '</div>' +
+        (canEdit() ? '' : '<p class="muted">حسابك للعرض بس.</p>') +
+      '</div>' +
+      '<div class="card people-admin">' + (list || '<p class="muted">مفيش أشخاص لسه.</p>') + '</div>';
+  }
+
+  function personDraft(id) {
+    if (!id) {
+      return { id: null, name: '', emp_no: '', kind: 'موظف', team: 'A-R', location: 'أبو رديس', status: 'يارد', active: true };
+    }
+    var p = personById(id);
+    if (!p) return null;
+    return {
+      id: p.id,
+      name: p.name || '',
+      emp_no: p.emp_no || '',
+      kind: p.kind || 'موظف',
+      team: teamOf(p),
+      location: p.location,
+      status: p.status,
+      active: p.active !== false
+    };
+  }
+
+  function viewPersonForm(id) {
+    var isNew = !id;
+    if (!isNew && !personById(id)) {
+      return '<div class="card"><p class="muted">الشخص مش موجود.</p><div class="row-actions"><a class="btn btn-ghost" href="#/people">رجوع</a></div></div>';
+    }
+    if (!state.form || String(state.form.id || '') !== String(id || '')) {
+      state.form = personDraft(id);
+    }
+    var f = state.form;
+
+    function seg(field, options) {
+      return '<span class="seg" role="group">' + options.map(function (o) {
+        return '<button type="button" data-action="form-pick" data-field="' + field + '" data-value="' + esc(o) + '" ' +
+          'aria-pressed="' + (f[field] === o) + '">' + esc(o) + '</button>';
+      }).join('') + '</span>';
+    }
+
+    function picks(field, options, colored) {
+      return '<div class="picker">' + options.map(function (o) {
+        var c = colored ? statusColor(o) : (LOC_COLOR[o] || '#64748b');
+        return '<button type="button" class="pick" data-action="form-pick" data-field="' + field + '" data-value="' + esc(o) + '" ' +
+          'aria-pressed="' + (f[field] === o) + '">' +
+          '<span class="dot" style="background:' + c + '"></span>' + esc(o) + '</button>';
+      }).join('') + '</div>';
+    }
+
+    return '' +
+      '<div class="card">' +
+        '<h3>' + (isNew ? 'إضافة شخص' : 'تعديل: ' + esc(f.name)) + '</h3>' +
+
+        '<div class="field">' +
+          '<label for="pfName">الاسم</label>' +
+          '<input id="pfName" type="text" dir="ltr" autocomplete="off" value="' + esc(f.name) + '" placeholder="Ahmed Samy">' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label for="pfEmp">الرقم الوظيفي</label>' +
+          '<input id="pfEmp" type="text" dir="ltr" autocomplete="off" inputmode="text" value="' + esc(f.emp_no) + '" placeholder="193 / C-102">' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label>النوع</label>' + seg('kind', KINDS) +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label>الفريق</label>' + seg('team', ['A-R', 'ZM&GH']) +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label>المكان</label>' + picks('location', LOCATIONS, false) +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label>الحالة الحالية</label>' + picks('status', STATUSES, true) +
+        '</div>' +
+
+        (isNew ? '' :
+          '<div class="field">' +
+            '<label>الظهور في اللوحة</label>' +
+            '<button type="button" class="btn btn-sm btn-ghost" data-action="person-toggle" data-id="' + esc(f.id) + '" data-value="' + (f.active ? 'off' : 'on') + '">' +
+              (f.active ? 'الشخص شغّال — اضغط للتعطيل' : 'الشخص معطّل — اضغط للتفعيل') + '</button>' +
+          '</div>') +
+
+        '<div class="row-actions">' +
+          '<button type="button" class="btn btn-primary" data-action="person-save">' + (isNew ? 'إضافة' : 'حفظ') + '</button>' +
+          '<button type="button" class="btn btn-ghost" data-action="person-cancel">إلغاء</button>' +
+        '</div>' +
+      '</div>';
+  }
+
   function viewSettings() {
     var rows = STATUSES.map(function (st) {
       var isWork = state.settings.work.indexOf(st) >= 0;
@@ -1210,7 +1503,8 @@
     var h = String(location.hash || '').replace(/^#\/?/, '');
     var parts = h.split('/').filter(Boolean);
     var name = parts[0] || 'board';
-    if (['board', 'person', 'move', 'settings', 'login'].indexOf(name) < 0) name = 'board';
+    if (['board', 'person', 'move', 'people', 'person-form', 'settings', 'login'].indexOf(name) < 0) name = 'board';
+    if (name === 'person-form') name = 'personForm';
     return { name: name, id: parts[1] ? decodeURIComponent(parts[1]) : null };
   }
 
@@ -1235,6 +1529,8 @@
     var inner;
     if (route.name === 'person') inner = viewPerson(route.id);
     else if (route.name === 'move') inner = viewMove(route.id);
+    else if (route.name === 'people') inner = viewPeople();
+    else if (route.name === 'personForm') inner = viewPersonForm(route.id);
     else if (route.name === 'settings') inner = viewSettings();
     else inner = viewBoard();
 
@@ -1270,7 +1566,10 @@
       : '<div class="empty">مفيش حد مطابق للفلتر</div>';
 
     var cl = el('countLine');
-    if (cl) cl.textContent = items.length + ' من ' + state.people.length + ' شخص';
+    if (cl) {
+      var on = state.people.filter(function (p) { return p.active !== false; }).length;
+      cl.textContent = items.length + ' من ' + on + ' شخص';
+    }
   }
 
   /* ================= الأحداث ================= */
@@ -1385,7 +1684,7 @@
     var head = ['الاسم', 'الكود', 'النوع', 'المكان', 'الحالة', 'أيام الشغل', 'أيام الإجازة'];
     var now = new Date();
     // اسم لاتيني بسيط — أسماء الملفات العربي بتتلغبط في التنزيل على بعض المتصفحات
-    var fname = 'team-board-' + now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '.xlsx';
+    var fname = 'team-board-' + state.month.y + '-' + pad2(state.month.m + 1) + '.xlsx';
 
     try {
       window.MiniXLSX.download(fname, 'لوحة التيم', head, rows, [26, 12, 10, 24, 10, 12, 13]);
@@ -1428,6 +1727,61 @@
     } catch (e) {
       toast(e.message || 'حصل خطأ في الحفظ', true);
       if (btn) { btn.disabled = false; btn.textContent = 'تأكيد النقل'; }
+    }
+  }
+
+  async function doSavePerson() {
+    var f = state.form;
+    if (!f) return;
+
+    var name = String(f.name || '').trim();
+    var emp = String(f.emp_no || '').trim();
+    if (!name) { toast('اكتب اسم الشخص الأول', true); return; }
+
+    var row = {
+      name: name,
+      emp_no: emp || null,
+      kind: f.kind,
+      team: f.team,
+      location: f.location,
+      status: f.status
+    };
+
+    var btn = document.querySelector('[data-action="person-save"]');
+    if (btn) { btn.disabled = true; btn.textContent = 'بيحفظ…'; }
+
+    try {
+      if (f.id) {
+        var before = personById(f.id);
+        var notify = !before || before.status !== f.status || before.location !== f.location;
+        var res = await api.savePersonFields(f.id, row, notify);
+        if (res && res.notified === false) toast('اتحفظ، بس إشعار تليجرام فشل', true);
+        else toast('اتحفظ');
+      } else {
+        await api.createPerson(Object.assign({ sort_order: 100, active: f.active !== false }, row));
+        toast('اتضاف ' + name);
+      }
+      await reload();
+      state.form = null;
+      location.hash = '#/people';
+      render();
+    } catch (e) {
+      toast(e.message || 'مش قادر أحفظ', true);
+      if (btn) { btn.disabled = false; btn.textContent = f.id ? 'حفظ' : 'إضافة'; }
+    }
+  }
+
+  async function doToggleActive(id, makeActive) {
+    var p = personById(id);
+    if (!p) return;
+    try {
+      await api.setActive(id, makeActive);
+      await reload();
+      if (state.form && state.form.id === id) state.form.active = makeActive;
+      render();
+      toast(makeActive ? 'الشخص رجع للوحة' : 'اتعطّل — مش هيظهر في اللوحة');
+    } catch (e) {
+      toast(e.message || 'مش قادر أغيّر الحالة', true);
     }
   }
 
@@ -1484,6 +1838,10 @@
       }
     } else if (t.dataset && t.dataset.color) {
       state.settings.colors[t.dataset.color] = t.value;
+    } else if (t.id === 'pfName' && state.form) {
+      state.form.name = t.value;
+    } else if (t.id === 'pfEmp' && state.form) {
+      state.form.emp_no = t.value;
     }
   });
 
@@ -1518,6 +1876,18 @@
       return;
     }
     if (a === 'export') { doExport(); return; }
+    if (a === 'month-prev') { shiftMonth(-1); return; }
+    if (a === 'month-next') { if (!isCurrentMonth(state.month)) shiftMonth(1); return; }
+    if (a === 'person-new') { state.form = null; location.hash = '#/person-form'; render(); return; }
+    if (a === 'person-edit') { state.form = null; location.hash = '#/person-form/' + encodeURIComponent(id); render(); return; }
+    if (a === 'person-toggle') { doToggleActive(id, v === 'on'); return; }
+    if (a === 'person-save') { doSavePerson(); return; }
+    if (a === 'person-cancel') { state.form = null; location.hash = '#/people'; render(); return; }
+    if (a === 'form-pick') {
+      var field = btn.getAttribute('data-field');
+      if (state.form && field) { state.form[field] = v; render(); }
+      return;
+    }
     if (a === 'sheet-open') { state.sheet = { personId: id }; render(); return; }
     if (a === 'sheet-close') { state.sheet = null; render(); return; }
     if (a === 'sheet-pick') { doQuickStatus(id, v); return; }
@@ -1583,10 +1953,23 @@
 
   async function reload() {
     try {
-      var data = await api.load();
+      var mo = state.month;
+      var data = await api.load(monthLoadFromISO(mo), monthEndISO(mo));
+      var startMs = new Date(monthStartISO(mo)).getTime();
+      var inMonth = [];
+      var carry = {};
+
+      (data.movements || []).forEach(function (mv) {
+        var t = new Date(mv.changed_at).getTime();
+        if (isNaN(t)) return;
+        if (t >= startMs) inMonth.push(mv);
+        else carry[mv.person_id] = mv; // مرتب بالوقت → آخر واحد هو الأحدث
+      });
+
       state.people = data.people || [];
-      state.movements = data.movements || [];
       state.settings = mergeSettings(data.settings);
+      state.movements = inMonth;
+      state.carryIn = carry;
       state.error = '';
     } catch (e) {
       state.error = e.message || String(e);
