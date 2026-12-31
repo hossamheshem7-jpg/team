@@ -432,6 +432,9 @@
     if (/people_status_chk/i.test(m)) return 'الحالة لازم تكون يارد أو بريمة أو إجازة.';
     if (/people_team_chk/i.test(m)) return 'الفريق لازم يكون A-R أو ZM&GH.';
     if (/row-level security|permission denied/i.test(m)) return 'مش مسموح لك تعدّل — حسابك للعرض بس.';
+    if (/position/i.test(m) && /does not exist|could not find|schema cache/i.test(m)) {
+      return 'خانة الوظيفة لسه مش موجودة في الداتابيز — شغّل supabase/migration-5.sql الأول.';
+    }
     return m;
   }
 
@@ -1076,7 +1079,8 @@
       if (q) {
         var hitName = norm(p.name).indexOf(q) >= 0;
         var hitNum = qNum && p.emp_no && numKey(p.emp_no).indexOf(qNum) >= 0;
-        if (!hitName && !hitNum) return false;
+        var hitPos = p.position && norm(p.position).indexOf(q) >= 0;
+        if (!hitName && !hitNum && !hitPos) return false;
       }
       return true;
     });
@@ -1109,6 +1113,7 @@
     return '<div class="person level-' + level + '">' +
       '<button type="button" class="person-main" data-action="open" data-id="' + esc(p.id) + '">' +
         '<span class="person-name">' + esc(p.name) + '</span>' +
+        (p.position ? '<span class="person-pos">' + esc(p.position) + '</span>' : '') +
         '<span class="person-meta">' + meta + '</span>' +
         '<span class="person-sub">' + sub + '</span>' +
       '</button>' +
@@ -1202,6 +1207,7 @@
             '<div class="chips" style="margin-top:6px">' +
               (p.emp_no ? '<span class="chip sm">#' + esc(p.emp_no) + '</span>' : '') +
               (p.kind ? '<span class="chip sm">' + esc(p.kind) + '</span>' : '') +
+              (p.position ? '<span class="chip sm">' + esc(p.position) + '</span>' : '') +
               (p.team ? '<span class="chip sm">' + esc(p.team) + '</span>' : '') +
             '</div>' +
             '<div class="muted" style="margin-top:6px">' + esc(p.location) + ' · آخر تحديث ' + (hist[0] ? fmtDateTime(hist[0].changed_at) : '—') + '</div>' +
@@ -1325,6 +1331,7 @@
           '<span class="padmin-name">' + esc(p.name) + (off ? '<span class="tag-off">معطّل</span>' : '') + '</span>' +
           pill(p.status) +
         '</div>' +
+        (p.position ? '<div class="padmin-row"><span class="person-pos">' + esc(p.position) + '</span></div>' : '') +
         '<div class="padmin-row padmin-sub">' +
           '<span class="person-meta">' +
             '<span class="loc-dot" style="background:' + locC + '"></span>' +
@@ -1357,7 +1364,7 @@
 
   function personDraft(id) {
     if (!id) {
-      return { id: null, name: '', emp_no: '', kind: 'موظف', team: 'A-R', location: 'أبو رديس', status: 'يارد', active: true };
+      return { id: null, name: '', emp_no: '', position: '', kind: 'موظف', team: 'A-R', location: 'أبو رديس', status: 'يارد', active: true };
     }
     var p = personById(id);
     if (!p) return null;
@@ -1365,6 +1372,7 @@
       id: p.id,
       name: p.name || '',
       emp_no: p.emp_no || '',
+      position: p.position || '',
       kind: p.kind || 'موظف',
       team: teamOf(p),
       location: p.location,
@@ -1411,6 +1419,11 @@
         '<div class="field">' +
           '<label for="pfEmp">الرقم الوظيفي</label>' +
           '<input id="pfEmp" type="text" dir="ltr" autocomplete="off" inputmode="text" value="' + esc(f.emp_no) + '" placeholder="193 / C-102">' +
+        '</div>' +
+
+        '<div class="field">' +
+          '<label for="pfPos">الوظيفة <span class="label-opt">(اختياري)</span></label>' +
+          '<input id="pfPos" type="text" dir="ltr" autocomplete="off" value="' + esc(f.position || '') + '" placeholder="Service Supervisor 2">' +
         '</div>' +
 
         '<div class="field">' +
@@ -1673,6 +1686,7 @@
       return [
         p.name,
         p.emp_no || '',
+        p.position || '',
         p.kind || '',
         p.location,
         p.status,
@@ -1681,13 +1695,13 @@
       ];
     });
 
-    var head = ['الاسم', 'الكود', 'النوع', 'المكان', 'الحالة', 'أيام الشغل', 'أيام الإجازة'];
+    var head = ['الاسم', 'الكود', 'الوظيفة', 'النوع', 'المكان', 'الحالة', 'أيام الشغل', 'أيام الإجازة'];
     var now = new Date();
     // اسم لاتيني بسيط — أسماء الملفات العربي بتتلغبط في التنزيل على بعض المتصفحات
     var fname = 'team-board-' + state.month.y + '-' + pad2(state.month.m + 1) + '.xlsx';
 
     try {
-      window.MiniXLSX.download(fname, 'لوحة التيم', head, rows, [26, 12, 10, 24, 10, 12, 13]);
+      window.MiniXLSX.download(fname, 'لوحة التيم', head, rows, [26, 12, 24, 10, 24, 10, 12, 13]);
       toast('نزّل الملف — ' + rows.length + ' شخص');
     } catch (e) {
       console.error('export', e);
@@ -1738,9 +1752,11 @@
     var emp = String(f.emp_no || '').trim();
     if (!name) { toast('اكتب اسم الشخص الأول', true); return; }
 
+    var pos = String(f.position || '').trim();
     var row = {
       name: name,
       emp_no: emp || null,
+      position: pos || null,
       kind: f.kind,
       team: f.team,
       location: f.location,
@@ -1842,6 +1858,8 @@
       state.form.name = t.value;
     } else if (t.id === 'pfEmp' && state.form) {
       state.form.emp_no = t.value;
+    } else if (t.id === 'pfPos' && state.form) {
+      state.form.position = t.value;
     }
   });
 
