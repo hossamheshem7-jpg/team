@@ -200,7 +200,7 @@
     filters: { q: '', location: '', status: '', level: '' },
     sort: 'level', // level = التحذيرات الأول | name = بالاسم
     route: { name: 'board', id: null },
-    move: { personId: null, location: '', status: '', mode: 'temp', team: '' },
+    move: { personId: null, location: '', status: '', mode: 'temp', team: '', date: '' },
     authTab: 'login',   // login | signup
     role: '',           // admin | member | viewer | pending | '' (مش معروف)
     sheet: null,        // { personId } — قائمة تغيير الحالة السريعة
@@ -416,6 +416,10 @@
   // بنحمّل ١٢٠ يوم قبل الشهر — عشان نعرف حالة كل شخص في أول يوم من الشهر المعروض
   function monthLoadFromISO(mo) {
     return new Date(mo.y, mo.m, 1 - 120, 0, 0, 0, 0).toISOString();
+  }
+
+  function localDateStr(d) {
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
   }
 
   function monthName(mo) {
@@ -656,6 +660,60 @@
         return sb.functions.invoke(fnName, { body: { action: 'notify', person_id: id } })
           .then(function (r) { return { notified: !r.error }; })
           .catch(function () { return { notified: false }; });
+      });
+    },
+
+    // تسجيل تغيير بتاريخ سابق (لما حد ينسى يسجّل يوم)
+    changePersonAt: function (id, patch, iso) {
+      if (DEMO) {
+        var d = demoStore.read();
+        var p = null;
+        for (var i = 0; i < d.people.length; i++) { if (d.people[i].id === id) { p = d.people[i]; break; } }
+        if (!p) return Promise.reject(new Error('الشخص مش موجود'));
+
+        var mine = d.movements.filter(function (m) { return m.person_id === id; })
+          .sort(function (a, b) { return new Date(a.changed_at) - new Date(b.changed_at); });
+        var at = new Date(iso).getTime();
+        var prev = null;
+        mine.forEach(function (m) { if (new Date(m.changed_at).getTime() <= at) prev = m; });
+
+        var mv = {
+          id: 'demo-mv-' + Date.now() + '-b',
+          person_id: id,
+          from_location: prev ? prev.to_location : (mine[0] ? mine[0].from_location : null),
+          to_location: patch.location || p.location,
+          from_status: prev ? prev.to_status : (mine[0] ? mine[0].from_status : null),
+          to_status: patch.status || p.status,
+          changed_at: iso,
+          changed_by_email: state.session ? state.session.email : null,
+          source: 'web'
+        };
+        d.movements.push(mv);
+
+        var next = mine.filter(function (m) { return new Date(m.changed_at).getTime() > at; })[0];
+        if (next) { next.from_status = mv.to_status; next.from_location = mv.to_location; }
+
+        var all = d.movements.filter(function (m) { return m.person_id === id; })
+          .sort(function (a, b) { return new Date(a.changed_at) - new Date(b.changed_at); });
+        var last = all[all.length - 1];
+
+        p.status = last.to_status;
+        p.location = last.to_location;
+        if (patch.team && last.id === mv.id) p.team = patch.team;
+
+        demoStore.write(d);
+        return Promise.resolve({ notified: true, backdated: true });
+      }
+
+      return sb.rpc('change_person_at', {
+        p_id: id,
+        p_status: patch.status || null,
+        p_location: patch.location || null,
+        p_team: patch.team || null,
+        p_at: iso
+      }).then(function (res) {
+        if (res.error) throw new Error(arPeopleError(res.error.message));
+        return { notified: true, backdated: true };
       });
     },
 
@@ -1277,6 +1335,7 @@
         state.move.status = p0.status;
         state.move.mode = 'temp';
         state.move.team = '';
+        state.move.date = '';
       }
     }
     var p = personById(state.move.personId);
@@ -1322,6 +1381,12 @@
         '<span class="dot" style="background:' + c + '"></span>' + esc(st) + '</button>';
     }).join('');
 
+    var todayStr = localDateStr(new Date());
+    var minStr = localDateStr(new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1));
+    if (!state.move.date) state.move.date = todayStr;
+    var backdate = state.move.date !== todayStr;
+    var backdateMs = backdate ? new Date(state.move.date + 'T12:00:00').getTime() : 0;
+
     var targetTeam = perm ? (state.move.team || '') : team;
     var targetLoc = perm ? (targetTeam ? LOC_OF_TEAM[targetTeam] : p.location) : state.move.location;
     var changed = (targetLoc !== p.location) || (targetTeam !== team) || (state.move.status !== p.status);
@@ -1346,6 +1411,14 @@
         '<h3>نوع النقل</h3>' +
         modes +
 
+        '<div class="field date-field">' +
+          '<label for="moveDate">تاريخ التغيير</label>' +
+          '<input id="moveDate" type="date" value="' + esc(state.move.date) + '" min="' + esc(minStr) + '" max="' + esc(todayStr) + '">' +
+          '<p class="field-hint">' + (backdate
+            ? 'التغيير هيتسجل بتاريخ ' + esc(fmtDay(new Date(backdateMs))) + ' — مش بيغيّر حالة النهاردة لو فيه تغيير بعد التاريخ ده.'
+            : 'سيبه على النهاردة. لو حد نسي يسجّل يوم، حطّ التاريخ القديم هنا.') + '</p>' +
+        '</div>' +
+
         '<h3 style="margin-top:14px">' + (perm ? 'الفريق الجديد' : 'المكان الجديد') + '</h3>' +
         '<div class="picker' + (perm ? ' picker-team' : '') + '">' + locPicks + '</div>' +
 
@@ -1355,6 +1428,7 @@
         '<div class="diff">' +
           'من <b>' + esc(fromLabel) + '</b><br>' +
           'إلى <b>' + esc(toLabel) + '</b>' +
+          (backdate ? '<br><span class="diff-date">هيتسجل بتاريخ ' + esc(fmtDay(new Date(backdateMs))) + '</span>' : '') +
         '</div>' +
         '<button type="button" class="btn btn-primary btn-block" data-action="confirm-move"' + (changed ? '' : ' disabled') + '>' +
           confirmLabel +
@@ -1764,7 +1838,7 @@
     state.session = null;
     state.people = [];
     state.movements = [];
-    state.move = { personId: null, location: '', status: '', mode: 'temp', team: '' };
+    state.move = { personId: null, location: '', status: '', mode: 'temp', team: '', date: '' };
     location.hash = '#/login';
     render();
   }
@@ -1784,13 +1858,24 @@
     if (state.move.status !== p.status) patch.status = state.move.status;
     if (!Object.keys(patch).length) { toast('مفيش تغيير'); return; }
 
+    var todayStr = localDateStr(new Date());
+    var backdate = state.move.date && state.move.date !== todayStr;
+
     var btn = document.querySelector('[data-action="confirm-move"]');
     if (btn) { btn.disabled = true; btn.textContent = 'بيحفظ…'; }
     try {
-      var res = await api.updatePerson(p.id, patch);
+      var res;
+      if (backdate) {
+        var dp = state.move.date.split('-').map(Number);
+        var when = new Date(dp[0], dp[1] - 1, dp[2], 12, 0, 0, 0);
+        res = await api.changePersonAt(p.id, patch, when.toISOString());
+      } else {
+        res = await api.updatePerson(p.id, patch);
+      }
       await reload();
-      toast(res && res.notified === false ? 'اتحفظ، بس إشعار تليجرام فشل' : 'اتحفظ', !!(res && res.notified === false));
-      state.move = { personId: null, location: '', status: '', mode: 'temp', team: '' };
+      if (backdate) toast('اتسجل بتاريخ ' + fmtDay(new Date(state.move.date + 'T12:00:00')));
+      else toast(res && res.notified === false ? 'اتحفظ، بس إشعار تليجرام فشل' : 'اتحفظ', !!(res && res.notified === false));
+      state.move = { personId: null, location: '', status: '', mode: 'temp', team: '', date: '' };
       location.hash = '#/board';
       render();
     } catch (e) {
@@ -1921,6 +2006,11 @@
   document.addEventListener('change', function (e) {
     var t = e.target;
     if (!t) return;
+    if (t.id === 'moveDate') {
+      state.move.date = t.value || localDateStr(new Date());
+      render();
+      return;
+    }
     if (t.id === 'movePerson') {
       var p = personById(t.value);
       if (p) {
